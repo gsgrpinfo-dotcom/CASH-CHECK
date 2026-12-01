@@ -1,0 +1,524 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTime24(val) {
+      return val is string && val.size() == 5 && val.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function businessExists(userId, businessId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/businesses/$(businessId));
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.dateFormat in ['DD-MM-YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD', 'MM-DD-YYYY'] &&
+             data.currencyCode in ['INR', 'USD', 'EUR', 'GBP', 'AED'] &&
+             data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 8 &&
+             (!('defaultBusinessId' in data) || (data.defaultBusinessId is string && data.defaultBusinessId.size() <= 128));
+    }
+
+    function isValidBusiness(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+             (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 25)) &&
+             data.openingBalancePaise is int &&
+             data.openingBalancePaise >= -999999999999 &&
+             data.openingBalancePaise <= 999999999999 &&
+             (!('openingBankBalancePaise' in data) || (data.openingBankBalancePaise is int && data.openingBankBalancePaise >= -999999999999 && data.openingBankBalancePaise <= 999999999999)) &&
+             isValidIsoDate(data.openingBalanceDate) &&
+             data.financialYear is string && data.financialYear.size() >= 4 && data.financialYear.size() <= 20;
+    }
+
+    function isValidLedger(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 100 &&
+             data.openingBalancePaise is int &&
+             data.openingBalancePaise >= -999999999999 &&
+             data.openingBalancePaise <= 999999999999 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
+    }
+
+    function isValidCashTransaction(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             isValidId(data.ledgerId) &&
+             data.ledgerName is string && data.ledgerName.size() >= 1 && data.ledgerName.size() <= 100 &&
+             data.type in ['CASH_IN', 'CASH_OUT'] &&
+             (!('paymentMode' in data) || data.paymentMode in ['CASH', 'BANK']) &&
+             (!('sourceModule' in data) || data.sourceModule in ['MANUAL', 'SALE', 'PURCHASE', 'EXPENSE', 'RECEIPT', 'PAYMENT']) &&
+             (!('sourceDocId' in data) || (data.sourceDocId is string && data.sourceDocId.size() <= 128)) &&
+             data.amountPaise is int &&
+             data.amountPaise > 0 &&
+             data.amountPaise <= 999999999999 &&
+             isValidIsoDate(data.dateIso) &&
+             (!('narration' in data) || (data.narration is string && data.narration.size() <= 500)) &&
+             data.sequenceOrder is int &&
+             data.sequenceOrder >= 0;
+    }
+
+    function isValidParty(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.partyType in ['DEBTOR', 'CREDITOR'] &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 100 &&
+             (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 25)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 300)) &&
+             data.openingBalancePaise is int &&
+             data.openingBalancePaise >= 0 &&
+             data.openingBalancePaise <= 999999999999 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
+    }
+
+    function isValidAccountLedger(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.group in ['SALES', 'PURCHASE', 'EXPENSE'] &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.nameLower is string && data.nameLower.size() >= 1 && data.nameLower.size() <= 100;
+    }
+
+    function isValidVoucher(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.voucherType in ['SALE', 'PURCHASE', 'EXPENSE'] &&
+             isValidIsoDate(data.dateIso) &&
+             (!('partyId' in data) || (data.partyId is string && data.partyId.size() <= 128)) &&
+             (!('partyName' in data) || (data.partyName is string && data.partyName.size() <= 100)) &&
+             isValidId(data.accountLedgerId) &&
+             data.accountLedgerName is string && data.accountLedgerName.size() >= 1 && data.accountLedgerName.size() <= 100 &&
+             (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 60)) &&
+             data.totalAmountPaise is int &&
+             data.totalAmountPaise > 0 &&
+             data.totalAmountPaise <= 999999999999 &&
+             data.initialPaidPaise is int &&
+             data.initialPaidPaise >= 0 &&
+             data.initialPaidPaise <= data.totalAmountPaise &&
+             data.initialPaymentMode in ['CASH', 'BANK'] &&
+             (!('dueDateIso' in data) || data.dueDateIso == '' || isValidIsoDate(data.dueDateIso)) &&
+             data.reminderEnabled is bool &&
+             (!('narration' in data) || (data.narration is string && data.narration.size() <= 500)) &&
+             (!('linkedCashTxnId' in data) || (data.linkedCashTxnId is string && data.linkedCashTxnId.size() <= 128)) &&
+             (!('linkedReminderId' in data) || (data.linkedReminderId is string && data.linkedReminderId.size() <= 128)) &&
+             data.sequenceOrder is int &&
+             data.sequenceOrder >= 0;
+    }
+
+    function isValidSettlement(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.settlementType in ['RECEIPT', 'PAYMENT'] &&
+             isValidId(data.partyId) &&
+             data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 100 &&
+             (!('voucherId' in data) || (data.voucherId is string && data.voucherId.size() <= 128)) &&
+             (!('voucherRefNo' in data) || (data.voucherRefNo is string && data.voucherRefNo.size() <= 60)) &&
+             data.amountPaise is int &&
+             data.amountPaise > 0 &&
+             data.amountPaise <= 999999999999 &&
+             data.paymentMode in ['CASH', 'BANK'] &&
+             isValidIsoDate(data.dateIso) &&
+             (!('narration' in data) || (data.narration is string && data.narration.size() <= 500)) &&
+             isValidId(data.linkedCashTxnId) &&
+             data.sequenceOrder is int &&
+             data.sequenceOrder >= 0;
+    }
+
+    function isValidJournalEntry(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.sourceModule in ['MANUAL', 'SALE', 'PURCHASE', 'EXPENSE', 'RECEIPT', 'PAYMENT'] &&
+             isValidId(data.sourceDocId) &&
+             isValidIsoDate(data.dateIso) &&
+             data.totalDebitPaise is int &&
+             data.totalDebitPaise > 0 &&
+             data.totalCreditPaise is int &&
+             data.totalDebitPaise == data.totalCreditPaise &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 200 &&
+             data.linesText is string && data.linesText.size() >= 1 && data.linesText.size() <= 1200 &&
+             data.sequenceOrder is int &&
+             data.sequenceOrder >= 0;
+    }
+
+    function isValidReminder(data, userId, businessId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.businessId is string &&
+             data.businessId == businessId &&
+             data.category in ['RECEIVABLE', 'PAYABLE', 'PURCHASE_DUE', 'EXPENSE_DUE', 'CUSTOM'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             (!('partyName' in data) || (data.partyName is string && data.partyName.size() <= 100)) &&
+             data.amountPaise is int &&
+             data.amountPaise >= 0 &&
+             data.amountPaise <= 999999999999 &&
+             isValidIsoDate(data.dueDateIso) &&
+             isValidIsoDate(data.reminderDateIso) &&
+             isValidTime24(data.reminderTime) &&
+             data.repeatFrequency in ['NONE', 'DAILY', 'WEEKLY', 'MONTHLY'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             data.status in ['PENDING', 'COMPLETED'] &&
+             (!('linkedVoucherId' in data) || (data.linkedVoucherId is string && data.linkedVoucherId.size() <= 128));
+    }
+
+    // --- USER SETTINGS ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'dateFormat', 'currencyCode', 'currencySymbol', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'dateFormat', 'currencyCode', 'currencySymbol', 'defaultBusinessId', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserSettings(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserSettings(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['dateFormat', 'currencyCode', 'currencySymbol', 'defaultBusinessId', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['defaultBusinessId', 'updatedAt'])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- BUSINESSES ---
+      match /businesses/{businessId} {
+        allow get: if isOwner(userId) && isValidId(businessId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(businessId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'openingBalancePaise', 'openingBalanceDate', 'financialYear', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'address', 'mobile', 'openingBalancePaise', 'openingBankBalancePaise', 'openingBalanceDate', 'financialYear', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidBusiness(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(businessId) &&
+                         isValidBusiness(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'mobile', 'openingBalancePaise', 'openingBankBalancePaise', 'openingBalanceDate', 'financialYear', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['openingBalancePaise', 'openingBankBalancePaise', 'openingBalanceDate', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['openingBalancePaise', 'openingBalanceDate', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(businessId);
+
+        // --- LEDGERS ---
+        match /ledgers/{ledgerId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(ledgerId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(ledgerId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'name', 'nameLower', 'openingBalancePaise', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'name', 'nameLower', 'openingBalancePaise', 'notes', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidLedger(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(ledgerId) &&
+                           isValidLedger(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'openingBalancePaise', 'notes', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(ledgerId);
+        }
+
+        // --- CASH & BANK TRANSACTIONS ---
+        match /transactions/{transactionId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(transactionId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(transactionId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'ledgerId', 'ledgerName', 'type', 'amountPaise', 'dateIso', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'ledgerId', 'ledgerName', 'type', 'paymentMode', 'sourceModule', 'sourceDocId', 'amountPaise', 'dateIso', 'narration', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidCashTransaction(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(transactionId) &&
+                           isValidCashTransaction(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['ledgerId', 'ledgerName', 'type', 'paymentMode', 'amountPaise', 'dateIso', 'narration', 'updatedAt']) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['ledgerName', 'updatedAt'])
+                           );
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(transactionId);
+        }
+
+        // --- PARTIES (SUNDRY DEBTORS & SUNDRY CREDITORS) ---
+        match /parties/{partyId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(partyId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(partyId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'partyType', 'name', 'nameLower', 'openingBalancePaise', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'partyType', 'name', 'nameLower', 'mobile', 'address', 'openingBalancePaise', 'notes', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidParty(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(partyId) &&
+                           isValidParty(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().partyType == existing().partyType &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'mobile', 'address', 'openingBalancePaise', 'notes', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(partyId);
+        }
+
+        // --- SALES / PURCHASE / EXPENSE SUB-LEDGERS ---
+        match /accountLedgers/{ledgerId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(ledgerId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(ledgerId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'group', 'name', 'nameLower', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'group', 'name', 'nameLower', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidAccountLedger(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(ledgerId) &&
+                           isValidAccountLedger(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().group == existing().group &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(ledgerId);
+        }
+
+        // --- SALES, PURCHASE & EXPENSE VOUCHERS ---
+        match /vouchers/{voucherId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(voucherId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(voucherId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'voucherType', 'dateIso', 'accountLedgerId', 'accountLedgerName', 'totalAmountPaise', 'initialPaidPaise', 'initialPaymentMode', 'reminderEnabled', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'voucherType', 'dateIso', 'partyId', 'partyName', 'accountLedgerId', 'accountLedgerName', 'referenceNo', 'totalAmountPaise', 'initialPaidPaise', 'initialPaymentMode', 'dueDateIso', 'reminderEnabled', 'narration', 'linkedCashTxnId', 'linkedReminderId', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidVoucher(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(voucherId) &&
+                           isValidVoucher(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().voucherType == existing().voucherType &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'dateIso', 'partyId', 'partyName', 'accountLedgerId', 'accountLedgerName',
+                             'referenceNo', 'totalAmountPaise', 'initialPaidPaise', 'initialPaymentMode',
+                             'dueDateIso', 'reminderEnabled', 'narration', 'linkedCashTxnId', 'linkedReminderId', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(voucherId);
+        }
+
+        // --- RECEIPTS & PAYMENTS (SETTLEMENTS) ---
+        match /settlements/{settlementId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(settlementId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(settlementId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'settlementType', 'partyId', 'partyName', 'amountPaise', 'paymentMode', 'dateIso', 'linkedCashTxnId', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'settlementType', 'partyId', 'partyName', 'voucherId', 'voucherRefNo', 'amountPaise', 'paymentMode', 'dateIso', 'narration', 'linkedCashTxnId', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidSettlement(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if false; // Delete & re-record atomically to guarantee accurate invoice allocations
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(settlementId);
+        }
+
+        // --- DOUBLE-ENTRY AUDIT TRAIL ---
+        match /journalEntries/{journalId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(journalId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(journalId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'sourceModule', 'sourceDocId', 'dateIso', 'totalDebitPaise', 'totalCreditPaise', 'summary', 'linesText', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'sourceModule', 'sourceDocId', 'dateIso', 'totalDebitPaise', 'totalCreditPaise', 'summary', 'linesText', 'sequenceOrder', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidJournalEntry(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(journalId) &&
+                           isValidJournalEntry(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['dateIso', 'totalDebitPaise', 'totalCreditPaise', 'summary', 'linesText', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(journalId);
+        }
+
+        // --- PAYMENT REMINDERS ---
+        match /reminders/{reminderId} {
+          allow get: if isOwner(userId) && isValidId(businessId) && isValidId(reminderId);
+          allow list: if isOwner(userId) && isValidId(businessId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(reminderId) &&
+                           incoming().keys().hasAll(['userId', 'businessId', 'category', 'title', 'amountPaise', 'dueDateIso', 'reminderDateIso', 'reminderTime', 'repeatFrequency', 'status', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'businessId', 'category', 'title', 'partyName', 'amountPaise', 'dueDateIso', 'reminderDateIso', 'reminderTime', 'repeatFrequency', 'notes', 'status', 'linkedVoucherId', 'createdAt', 'updatedAt']) &&
+                           incoming().createdAt is timestamp &&
+                           incoming().createdAt <= request.time &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           isValidReminder(incoming(), userId, businessId) &&
+                           businessExists(userId, businessId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(businessId) &&
+                           isValidId(reminderId) &&
+                           isValidReminder(incoming(), userId, businessId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().businessId == existing().businessId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt is timestamp &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'category', 'title', 'partyName', 'amountPaise', 'dueDateIso',
+                             'reminderDateIso', 'reminderTime', 'repeatFrequency', 'notes', 'status', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(businessId) && isValidId(reminderId);
+        }
+      }
+    }
+  }
+}

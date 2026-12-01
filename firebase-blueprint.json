@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user accounting preferences including date format and currency.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dateFormat": { "type": "string", "enum": ["DD-MM-YYYY", "DD/MM/YYYY", "YYYY-MM-DD", "MM-DD-YYYY"] },
+        "currencyCode": { "type": "string", "enum": ["INR", "USD", "EUR", "GBP", "AED"] },
+        "currencySymbol": { "type": "string" },
+        "defaultBusinessId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateFormat", "currencyCode", "currencySymbol", "createdAt", "updatedAt"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "An isolated business profile with its own cash/bank book, ledgers, parties, vouchers, and reminders.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "address": { "type": "string" },
+        "mobile": { "type": "string" },
+        "openingBalancePaise": { "type": "integer" },
+        "openingBankBalancePaise": { "type": "integer" },
+        "openingBalanceDate": { "type": "string" },
+        "financialYear": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "openingBalancePaise", "openingBalanceDate", "financialYear", "createdAt", "updatedAt"]
+    },
+    "Ledger": {
+      "title": "Ledger",
+      "description": "A business-specific cash book ledger account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "name": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "openingBalancePaise": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "name", "nameLower", "openingBalancePaise", "createdAt", "updatedAt"]
+    },
+    "CashTransaction": {
+      "title": "CashTransaction",
+      "description": "A Cash or Bank Book entry belonging to a specific business.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "ledgerId": { "type": "string" },
+        "ledgerName": { "type": "string" },
+        "type": { "type": "string", "enum": ["CASH_IN", "CASH_OUT"] },
+        "paymentMode": { "type": "string", "enum": ["CASH", "BANK"] },
+        "sourceModule": { "type": "string", "enum": ["MANUAL", "SALE", "PURCHASE", "EXPENSE", "RECEIPT", "PAYMENT"] },
+        "sourceDocId": { "type": "string" },
+        "amountPaise": { "type": "integer" },
+        "dateIso": { "type": "string" },
+        "narration": { "type": "string" },
+        "sequenceOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "ledgerId", "ledgerName", "type", "amountPaise", "dateIso", "sequenceOrder", "createdAt", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Customer (Sundry Debtor) or Supplier (Sundry Creditor) ledger.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "partyType": { "type": "string", "enum": ["DEBTOR", "CREDITOR"] },
+        "name": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "mobile": { "type": "string" },
+        "address": { "type": "string" },
+        "openingBalancePaise": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "partyType", "name", "nameLower", "openingBalancePaise", "createdAt", "updatedAt"]
+    },
+    "AccountLedger": {
+      "title": "AccountLedger",
+      "description": "Sub-ledger under Sales, Purchase, or Expense Accounts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "group": { "type": "string", "enum": ["SALES", "PURCHASE", "EXPENSE"] },
+        "name": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessId", "group", "name", "nameLower", "createdAt", "updatedAt"]
+    },
+    "AccountingVoucher": {
+      "title": "AccountingVoucher",
+      "description": "Sales, Purchase, or Expense entry supporting Cash, Credit, and Partial payment modes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "voucherType": { "type": "string", "enum": ["SALE", "PURCHASE", "EXPENSE"] },
+        "dateIso": { "type": "string" },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "accountLedgerId": { "type": "string" },
+        "accountLedgerName": { "type": "string" },
+        "referenceNo": { "type": "string" },
+        "totalAmountPaise": { "type": "integer" },
+        "initialPaidPaise": { "type": "integer" },
+        "initialPaymentMode": { "type": "string", "enum": ["CASH", "BANK"] },
+        "dueDateIso": { "type": "string" },
+        "reminderEnabled": { "type": "boolean" },
+        "narration": { "type": "string" },
+        "linkedCashTxnId": { "type": "string" },
+        "linkedReminderId": { "type": "string" },
+        "sequenceOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "businessId", "voucherType", "dateIso", "accountLedgerId",
+        "accountLedgerName", "totalAmountPaise", "initialPaidPaise",
+        "initialPaymentMode", "reminderEnabled", "sequenceOrder", "createdAt", "updatedAt"
+      ]
+    },
+    "Settlement": {
+      "title": "Settlement",
+      "description": "Receipt from Debtor or Payment to Creditor linked optionally to a specific invoice/bill/expense.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "settlementType": { "type": "string", "enum": ["RECEIPT", "PAYMENT"] },
+        "partyId": { "type": "string" },
+        "partyName": { "type": "string" },
+        "voucherId": { "type": "string" },
+        "voucherRefNo": { "type": "string" },
+        "amountPaise": { "type": "integer" },
+        "paymentMode": { "type": "string", "enum": ["CASH", "BANK"] },
+        "dateIso": { "type": "string" },
+        "narration": { "type": "string" },
+        "linkedCashTxnId": { "type": "string" },
+        "sequenceOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "businessId", "settlementType", "partyId", "partyName",
+        "amountPaise", "paymentMode", "dateIso", "linkedCashTxnId",
+        "sequenceOrder", "createdAt", "updatedAt"
+      ]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Balanced double-entry accounting audit record where totalDebitPaise equals totalCreditPaise.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "sourceModule": { "type": "string", "enum": ["MANUAL", "SALE", "PURCHASE", "EXPENSE", "RECEIPT", "PAYMENT"] },
+        "sourceDocId": { "type": "string" },
+        "dateIso": { "type": "string" },
+        "totalDebitPaise": { "type": "integer" },
+        "totalCreditPaise": { "type": "integer" },
+        "summary": { "type": "string" },
+        "linesText": { "type": "string" },
+        "sequenceOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "businessId", "sourceModule", "sourceDocId", "dateIso",
+        "totalDebitPaise", "totalCreditPaise", "summary", "linesText",
+        "sequenceOrder", "createdAt", "updatedAt"
+      ]
+    },
+    "PaymentReminder": {
+      "title": "PaymentReminder",
+      "description": "Scheduled payment or receipt reminder belonging to a specific business.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessId": { "type": "string" },
+        "category": { "type": "string", "enum": ["RECEIVABLE", "PAYABLE", "PURCHASE_DUE", "EXPENSE_DUE", "CUSTOM"] },
+        "title": { "type": "string" },
+        "partyName": { "type": "string" },
+        "amountPaise": { "type": "integer" },
+        "dueDateIso": { "type": "string" },
+        "reminderDateIso": { "type": "string" },
+        "reminderTime": { "type": "string" },
+        "repeatFrequency": { "type": "string", "enum": ["NONE", "DAILY", "WEEKLY", "MONTHLY"] },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED"] },
+        "linkedVoucherId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "businessId", "category", "title", "amountPaise",
+        "dueDateIso", "reminderDateIso", "reminderTime", "repeatFrequency",
+        "status", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserSettings" } },
+    "/users/{userId}/businesses/{businessId}": { "schema": { "$ref": "#/entities/Business" } },
+    "/users/{userId}/businesses/{businessId}/ledgers/{ledgerId}": { "schema": { "$ref": "#/entities/Ledger" } },
+    "/users/{userId}/businesses/{businessId}/transactions/{transactionId}": { "schema": { "$ref": "#/entities/CashTransaction" } },
+    "/users/{userId}/businesses/{businessId}/parties/{partyId}": { "schema": { "$ref": "#/entities/Party" } },
+    "/users/{userId}/businesses/{businessId}/accountLedgers/{ledgerId}": { "schema": { "$ref": "#/entities/AccountLedger" } },
+    "/users/{userId}/businesses/{businessId}/vouchers/{voucherId}": { "schema": { "$ref": "#/entities/AccountingVoucher" } },
+    "/users/{userId}/businesses/{businessId}/settlements/{settlementId}": { "schema": { "$ref": "#/entities/Settlement" } },
+    "/users/{userId}/businesses/{businessId}/journalEntries/{journalId}": { "schema": { "$ref": "#/entities/JournalEntry" } },
+    "/users/{userId}/businesses/{businessId}/reminders/{reminderId}": { "schema": { "$ref": "#/entities/PaymentReminder" } }
+  }
+}

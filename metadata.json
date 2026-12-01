@@ -1,0 +1,6 @@
+{
+  "name": "CashBook Pro",
+  "description": "Multi-business cash book and ledger accounting app with real-time cloud sync and Excel/PDF exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
