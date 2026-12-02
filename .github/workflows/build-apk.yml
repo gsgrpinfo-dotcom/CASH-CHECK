@@ -90,6 +90,7 @@ jobs:
             exit 1
           fi
           echo "Temporary debug keystore verified."
+          "$KEYTOOL_BIN" -list -v -keystore "./debug.keystore" -storepass "android" -alias "androiddebugkey"
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
