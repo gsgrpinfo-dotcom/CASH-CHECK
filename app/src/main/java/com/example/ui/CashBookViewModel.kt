@@ -18,6 +18,9 @@ import com.example.model.AccountLedgerGroup
 import com.example.model.AccountLedgerSummaryRow
 import com.example.model.AccountingVoucher
 import com.example.model.AgeingSummary
+import com.example.model.BankAccount
+import com.example.model.BankBookReport
+import com.example.model.BankTransferType
 import com.example.model.Business
 import com.example.model.CashBookReport
 import com.example.model.CashTransaction
@@ -27,6 +30,7 @@ import com.example.model.DateFilterPreset
 import com.example.model.DateFormatOption
 import com.example.model.JournalEntry
 import com.example.model.Ledger
+import com.example.model.LedgerCategory
 import com.example.model.LedgerSummary
 import com.example.model.Party
 import com.example.model.PartySummary
@@ -46,7 +50,6 @@ import com.example.model.UserSettings
 import com.example.model.VoucherStatusRow
 import com.example.model.VoucherType
 import com.example.notifications.ReminderNotificationHelper
-import com.google.firebase.firestore.FirebaseFirestoreException
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
@@ -67,9 +70,14 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalCoroutinesApi::class)
 class CashBookViewModel(
   private val repository: CashBookRepository,
-  val currentUserId: String,
   private val moduleRepository: AccountingModuleRepository = AccountingModuleRepository(repository),
 ) : ViewModel() {
+
+  init {
+    viewModelScope.launch {
+      repository.ensureStarterBusinessIfEmpty()
+    }
+  }
 
   private fun <T> Flow<T>.toSafeUiState(
     initial: UiState<T> = UiState.Loading,
@@ -77,14 +85,9 @@ class CashBookViewModel(
   ): StateFlow<UiState<T>> =
     map<T, UiState<T>> { UiState.Success(it) }
       .catch { error ->
-        val firestoreError =
-          generateSequence(error) { it.cause }
-            .filterIsInstance<FirebaseFirestoreException>()
-            .firstOrNull()
-        if (firestoreError == null && error is CancellationException) throw error
-        val rootError = firestoreError ?: error
-        Log.w(TAG, "Error $errorContext", rootError)
-        emit(UiState.Error(rootError.localizedMessage ?: "Failed: $errorContext"))
+        if (error is CancellationException) throw error
+        Log.w(TAG, "Error $errorContext", error)
+        emit(UiState.Error(error.localizedMessage ?: "Failed: $errorContext"))
       }
       .stateIn(
         scope = viewModelScope,
@@ -104,12 +107,8 @@ class CashBookViewModel(
           loader(biz.id)
             .map<List<T>, UiState<List<T>>> { UiState.Success(it) }
             .catch { error ->
-              val fsErr =
-                generateSequence(error) { it.cause }
-                  .filterIsInstance<FirebaseFirestoreException>()
-                  .firstOrNull()
-              if (fsErr == null && error is CancellationException) throw error
-              emit(UiState.Error((fsErr ?: error).localizedMessage ?: "Failed $errorContext"))
+              if (error is CancellationException) throw error
+              emit(UiState.Error(error.localizedMessage ?: "Failed $errorContext"))
             }
         }
       }
@@ -121,69 +120,94 @@ class CashBookViewModel(
 
   val userSettingsState: StateFlow<UiState<UserSettings>> =
     repository
-      .observeUserSettings(currentUserId)
+      .observeUserSettings()
       .toSafeUiState(errorContext = "observing user settings")
+
+  val pinEnabled: StateFlow<Boolean> =
+    repository
+      .observePinEnabled()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), false)
 
   val businessesState: StateFlow<UiState<List<Business>>> =
     repository
-      .observeBusinesses(currentUserId)
+      .observeBusinesses()
       .toSafeUiState(errorContext = "observing businesses")
 
   private val _selectedBusinessId = MutableStateFlow<String?>(null)
 
+  private val persistedSelectedBusinessId: StateFlow<String?> =
+    repository
+      .observeSelectedBusinessId()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+
   val activeBusiness: StateFlow<Business?> =
-    combine(businessesState, userSettingsState, _selectedBusinessId) { bizState, settingsState, manualId ->
-        val list = (bizState as? UiState.Success)?.data ?: return@combine null
-        if (list.isEmpty()) return@combine null
-        val savedDefault = (settingsState as? UiState.Success)?.data?.defaultBusinessId
-        list.firstOrNull { it.id == manualId }
-          ?: list.firstOrNull { it.id == savedDefault }
-          ?: list.first()
-      }
-      .stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        initialValue = null,
-      )
+    combine(
+      businessesState,
+      userSettingsState,
+      persistedSelectedBusinessId,
+      _selectedBusinessId,
+    ) { bizState, settingsState, savedSelectedId, manualId ->
+      val list = (bizState as? UiState.Success)?.data ?: return@combine null
+      if (list.isEmpty()) return@combine null
+      val savedDefault = (settingsState as? UiState.Success)?.data?.defaultBusinessId
+      list.firstOrNull { it.id == manualId }
+        ?: list.firstOrNull { it.id == savedSelectedId }
+        ?: list.firstOrNull { it.id == savedDefault }
+        ?: list.first()
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = null,
+    )
+
+  val defaultBusinessId: StateFlow<String?> =
+    userSettingsState
+      .map { (it as? UiState.Success)?.data?.defaultBusinessId }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+
+  val bankAccountsState: StateFlow<UiState<List<BankAccount>>> =
+    observeForActiveBusiness("loading bank accounts") { bizId ->
+      repository.observeBankAccounts(bizId)
+    }
 
   val ledgersState: StateFlow<UiState<List<Ledger>>> =
     observeForActiveBusiness("loading ledgers") { bizId ->
-      repository.observeLedgers(currentUserId, bizId)
+      repository.observeLedgers(bizId)
     }
 
   val transactionsState: StateFlow<UiState<List<CashTransaction>>> =
     observeForActiveBusiness("loading transactions") { bizId ->
-      repository.observeTransactions(currentUserId, bizId)
+      repository.observeTransactions(bizId)
     }
 
   val partiesState: StateFlow<UiState<List<Party>>> =
     observeForActiveBusiness("loading parties") { bizId ->
-      moduleRepository.observeParties(currentUserId, bizId)
+      moduleRepository.observeParties(bizId)
     }
 
   val accountLedgersState: StateFlow<UiState<List<AccountLedger>>> =
     observeForActiveBusiness("loading account ledgers") { bizId ->
-      moduleRepository.observeAccountLedgers(currentUserId, bizId)
+      moduleRepository.observeAccountLedgers(bizId)
     }
 
   val vouchersState: StateFlow<UiState<List<AccountingVoucher>>> =
     observeForActiveBusiness("loading vouchers") { bizId ->
-      moduleRepository.observeVouchers(currentUserId, bizId)
+      moduleRepository.observeVouchers(bizId)
     }
 
   val settlementsState: StateFlow<UiState<List<Settlement>>> =
     observeForActiveBusiness("loading settlements") { bizId ->
-      moduleRepository.observeSettlements(currentUserId, bizId)
+      moduleRepository.observeSettlements(bizId)
     }
 
   val journalEntriesState: StateFlow<UiState<List<JournalEntry>>> =
     observeForActiveBusiness("loading journal entries") { bizId ->
-      moduleRepository.observeJournalEntries(currentUserId, bizId)
+      moduleRepository.observeJournalEntries(bizId)
     }
 
   val remindersState: StateFlow<UiState<List<PaymentReminder>>> =
     observeForActiveBusiness("loading reminders") { bizId ->
-      moduleRepository.observeReminders(currentUserId, bizId)
+      moduleRepository.observeReminders(bizId)
     }
 
   // Filters & search state
@@ -202,11 +226,20 @@ class CashBookViewModel(
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+  private val _cashBookLedgerFilterId = MutableStateFlow<String?>(null)
+  val cashBookLedgerFilterId: StateFlow<String?> = _cashBookLedgerFilterId.asStateFlow()
+
   private val _selectedLedgerId = MutableStateFlow<String?>(null)
   val selectedLedgerId: StateFlow<String?> = _selectedLedgerId.asStateFlow()
 
   private val _ledgerSearchQuery = MutableStateFlow("")
   val ledgerSearchQuery: StateFlow<String> = _ledgerSearchQuery.asStateFlow()
+
+  private val _selectedBankAccountId = MutableStateFlow<String?>(null)
+  val selectedBankAccountId: StateFlow<String?> = _selectedBankAccountId.asStateFlow()
+
+  private val _bankBookSearchQuery = MutableStateFlow("")
+  val bankBookSearchQuery: StateFlow<String> = _bankBookSearchQuery.asStateFlow()
 
   private val _isSaving = MutableStateFlow(false)
   val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
@@ -223,83 +256,149 @@ class CashBookViewModel(
 
   val resolvedDateBounds: StateFlow<DateRangeBounds> =
     combine(_datePreset, _customStartIso, _customEndIso, currentDateFormat) { preset, start, end, fmt ->
-        AccountingCalculator.resolveDateRange(preset, start, end, fmt)
-      }
-      .stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-        DateRangeBounds(null, null, "All Time"),
-      )
+      AccountingCalculator.resolveDateRange(preset, start, end, fmt)
+    }.stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+      initialValue = DateRangeBounds(null, null, "All Time"),
+    )
 
   val dashboardSummary: StateFlow<DashboardSummary?> =
-    combine(activeBusiness, transactionsState, partiesState, vouchersState, settlementsState) {
-        biz,
-        txnState,
-        partiesUi,
-        vouchersUi,
-        settlementsUi,
-      ->
-        if (biz == null) return@combine null
-        val txns = (txnState as? UiState.Success)?.data ?: emptyList()
-        val parties = (partiesUi as? UiState.Success)?.data ?: emptyList()
-        val vouchers = (vouchersUi as? UiState.Success)?.data ?: emptyList()
-        val settlements = (settlementsUi as? UiState.Success)?.data ?: emptyList()
-        AccountingCalculator.computeDashboardSummary(biz, txns, parties, vouchers, settlements)
-      }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+    combine(
+      activeBusiness,
+      transactionsState,
+      partiesState,
+      vouchersState,
+      settlementsState,
+      bankAccountsState,
+      resolvedDateBounds,
+    ) { values ->
+      val biz = values[0] as Business? ?: return@combine null
+      @Suppress("UNCHECKED_CAST")
+      val txns = (values[1] as UiState<List<CashTransaction>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      @Suppress("UNCHECKED_CAST")
+      val parties = (values[2] as UiState<List<Party>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      @Suppress("UNCHECKED_CAST")
+      val vouchers = (values[3] as UiState<List<AccountingVoucher>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      @Suppress("UNCHECKED_CAST")
+      val settlements = (values[4] as UiState<List<Settlement>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      @Suppress("UNCHECKED_CAST")
+      val bankAccounts = (values[5] as UiState<List<BankAccount>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      val bounds = values[6] as DateRangeBounds
+
+      AccountingCalculator.computeDashboardSummary(
+        business = biz,
+        transactions = txns,
+        parties = parties,
+        vouchers = vouchers,
+        settlements = settlements,
+        bankAccounts = bankAccounts,
+        dateBounds = bounds,
+      )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
   val cashBookReport: StateFlow<CashBookReport?> =
-    combine(activeBusiness, transactionsState, resolvedDateBounds, _typeFilter, _searchQuery) {
-        biz,
-        txnState,
-        bounds,
-        type,
-        query ->
-        if (biz == null) return@combine null
-        val txns = (txnState as? UiState.Success)?.data ?: emptyList()
-        AccountingCalculator.buildCashBookReport(biz, txns, bounds, type, query)
-      }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+    combine(
+      activeBusiness,
+      transactionsState,
+      resolvedDateBounds,
+      _typeFilter,
+      _searchQuery,
+      _cashBookLedgerFilterId,
+      ledgersState,
+    ) { values ->
+      val biz = values[0] as Business? ?: return@combine null
+      @Suppress("UNCHECKED_CAST")
+      val txns = (values[1] as UiState<List<CashTransaction>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      val bounds = values[2] as DateRangeBounds
+      val type = values[3] as TypeFilter
+      val query = values[4] as String
+      val ledgerFilter = values[5] as String?
+      @Suppress("UNCHECKED_CAST")
+      val ledgers = (values[6] as UiState<List<Ledger>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+
+      AccountingCalculator.buildCashBookReport(
+        business = biz,
+        allTransactions = txns,
+        dateBounds = bounds,
+        typeFilter = type,
+        searchQuery = query,
+        ledgerIdFilter = ledgerFilter,
+        ledgers = ledgers,
+      )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
   val fullPeriodCashBookReport: StateFlow<CashBookReport?> =
     combine(activeBusiness, transactionsState, resolvedDateBounds) { biz, txnState, bounds ->
-        if (biz == null) return@combine null
-        val txns = (txnState as? UiState.Success)?.data ?: emptyList()
-        AccountingCalculator.buildCashBookReport(biz, txns, bounds, TypeFilter.ALL, "")
-      }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+      if (biz == null) return@combine null
+      val txns = (txnState as? UiState.Success)?.data ?: emptyList()
+      AccountingCalculator.buildCashBookReport(biz, txns, bounds, TypeFilter.ALL, "")
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+
+  val bankBookReport: StateFlow<BankBookReport?> =
+    combine(
+      activeBusiness,
+      bankAccountsState,
+      transactionsState,
+      resolvedDateBounds,
+      _selectedBankAccountId,
+      _bankBookSearchQuery,
+    ) { values ->
+      val biz = values[0] as Business? ?: return@combine null
+      @Suppress("UNCHECKED_CAST")
+      val bankAccounts = (values[1] as UiState<List<BankAccount>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      @Suppress("UNCHECKED_CAST")
+      val txns = (values[2] as UiState<List<CashTransaction>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      val bounds = values[3] as DateRangeBounds
+      val accountId = values[4] as String?
+      val query = values[5] as String
+
+      AccountingCalculator.buildBankBookReport(
+        business = biz,
+        bankAccounts = bankAccounts,
+        allTransactions = txns,
+        dateBounds = bounds,
+        selectedBankAccountId = accountId,
+        searchQuery = query,
+      )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
   val allLedgerSummaries: StateFlow<List<LedgerSummary>> =
     combine(activeBusiness, ledgersState, transactionsState, resolvedDateBounds) {
         biz,
         ledgersUi,
         txnsUi,
-        bounds ->
-        if (biz == null) return@combine emptyList()
-        val ledgers = (ledgersUi as? UiState.Success)?.data ?: return@combine emptyList()
-        val txns = (txnsUi as? UiState.Success)?.data ?: emptyList()
-        ledgers.map { ledger ->
-          AccountingCalculator.buildLedgerSummary(biz.name, ledger, txns, bounds, "")
-        }
+        bounds,
+      ->
+      if (biz == null) return@combine emptyList()
+      val ledgers = (ledgersUi as? UiState.Success)?.data ?: return@combine emptyList()
+      val txns = (txnsUi as? UiState.Success)?.data ?: emptyList()
+      ledgers.map { ledger ->
+        AccountingCalculator.buildLedgerSummary(biz.name, ledger, txns, bounds, "")
       }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), emptyList())
 
   val selectedLedgerSummary: StateFlow<LedgerSummary?> =
-    combine(activeBusiness, ledgersState, transactionsState, _selectedLedgerId, resolvedDateBounds, _ledgerSearchQuery) {
-        values ->
-        val biz = values[0] as Business? ?: return@combine null
-        @Suppress("UNCHECKED_CAST")
-        val ledgers = (values[1] as UiState<List<Ledger>>).let { (it as? UiState.Success)?.data } ?: return@combine null
-        @Suppress("UNCHECKED_CAST")
-        val txns = (values[2] as UiState<List<CashTransaction>>).let { (it as? UiState.Success)?.data } ?: emptyList()
-        val ledgerId = values[3] as String?
-        val bounds = values[4] as DateRangeBounds
-        val query = values[5] as String
+    combine(
+      activeBusiness,
+      ledgersState,
+      transactionsState,
+      _selectedLedgerId,
+      resolvedDateBounds,
+      _ledgerSearchQuery,
+    ) { values ->
+      val biz = values[0] as Business? ?: return@combine null
+      @Suppress("UNCHECKED_CAST")
+      val ledgers = (values[1] as UiState<List<Ledger>>).let { (it as? UiState.Success)?.data } ?: return@combine null
+      @Suppress("UNCHECKED_CAST")
+      val txns = (values[2] as UiState<List<CashTransaction>>).let { (it as? UiState.Success)?.data } ?: emptyList()
+      val ledgerId = values[3] as String?
+      val bounds = values[4] as DateRangeBounds
+      val query = values[5] as String
 
-        val target = ledgers.firstOrNull { it.id == ledgerId } ?: ledgers.firstOrNull() ?: return@combine null
-        AccountingCalculator.buildLedgerSummary(biz.name, target, txns, bounds, query)
-      }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
+      val target = ledgers.firstOrNull { it.id == ledgerId } ?: ledgers.firstOrNull() ?: return@combine null
+      AccountingCalculator.buildLedgerSummary(biz.name, target, txns, bounds, query)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), null)
 
   val voucherStatusRows: StateFlow<List<VoucherStatusRow>> =
     combine(vouchersState, settlementsState) { vUi, sUi ->
@@ -399,10 +498,20 @@ class CashBookViewModel(
   fun selectBusiness(businessId: String) {
     _selectedBusinessId.value = businessId
     _selectedLedgerId.value = null
+    _cashBookLedgerFilterId.value = null
+    _selectedBankAccountId.value = null
     _searchQuery.value = ""
     _ledgerSearchQuery.value = ""
+    _bankBookSearchQuery.value = ""
     viewModelScope.launch {
-      repository.saveDefaultBusinessId(businessId)
+      repository.saveSelectedBusinessId(businessId)
+    }
+  }
+
+  fun setDefaultBusiness(businessId: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val res = repository.saveDefaultBusinessId(businessId)
+      onResult(res)
     }
   }
 
@@ -424,6 +533,10 @@ class CashBookViewModel(
     _searchQuery.value = query
   }
 
+  fun setCashBookLedgerFilter(ledgerId: String?) {
+    _cashBookLedgerFilterId.value = ledgerId
+  }
+
   fun selectLedger(ledgerId: String?) {
     _selectedLedgerId.value = ledgerId
   }
@@ -432,10 +545,23 @@ class CashBookViewModel(
     _ledgerSearchQuery.value = query
   }
 
+  fun selectBankAccount(bankAccountId: String?) {
+    _selectedBankAccountId.value = bankAccountId
+  }
+
+  fun setBankBookSearchQuery(query: String) {
+    _bankBookSearchQuery.value = query
+  }
+
+  // --- BUSINESSES ---
+
   fun createBusiness(
     name: String,
+    ownerName: String? = null,
     address: String?,
     mobile: String?,
+    email: String? = null,
+    gstin: String? = null,
     openingBalancePaise: Long,
     openingBankBalancePaise: Long = 0L,
     openingBalanceDate: String,
@@ -448,8 +574,11 @@ class CashBookViewModel(
       val res =
         repository.createBusiness(
           name = name,
+          ownerName = ownerName,
           address = address,
           mobile = mobile,
+          email = email,
+          gstin = gstin,
           openingBalancePaise = openingBalancePaise,
           openingBankBalancePaise = openingBankBalancePaise,
           openingBalanceDate = openingBalanceDate,
@@ -458,7 +587,8 @@ class CashBookViewModel(
       res.onSuccess { newId ->
         _selectedBusinessId.value = newId
         _selectedLedgerId.value = null
-        repository.saveDefaultBusinessId(newId)
+        _selectedBankAccountId.value = null
+        _cashBookLedgerFilterId.value = null
       }
       _isSaving.value = false
       onResult(res)
@@ -468,8 +598,11 @@ class CashBookViewModel(
   fun updateBusiness(
     businessId: String,
     name: String,
+    ownerName: String? = null,
     address: String?,
     mobile: String?,
+    email: String? = null,
+    gstin: String? = null,
     openingBalancePaise: Long,
     openingBankBalancePaise: Long = 0L,
     openingBalanceDate: String,
@@ -483,8 +616,11 @@ class CashBookViewModel(
         repository.updateBusiness(
           businessId = businessId,
           name = name,
+          ownerName = ownerName,
           address = address,
           mobile = mobile,
+          email = email,
+          gstin = gstin,
           openingBalancePaise = openingBalancePaise,
           openingBankBalancePaise = openingBankBalancePaise,
           openingBalanceDate = openingBalanceDate,
@@ -526,8 +662,103 @@ class CashBookViewModel(
     }
   }
 
+  // --- BANK ACCOUNTS & BANK BOOK ---
+
+  fun saveBankAccount(
+    editingBankAccountId: String?,
+    accountName: String,
+    bankName: String,
+    accountNumber: String?,
+    openingBalancePaise: Long,
+    notes: String?,
+    onResult: (Result<Unit>) -> Unit,
+  ) {
+    val biz = activeBusiness.value
+    if (biz == null) {
+      onResult(Result.failure(IllegalStateException("Select a business first.")))
+      return
+    }
+    if (_isSaving.value) return
+    viewModelScope.launch {
+      _isSaving.value = true
+      val res =
+        if (editingBankAccountId == null) {
+          repository
+            .createBankAccount(biz.id, accountName, bankName, accountNumber, openingBalancePaise, notes)
+            .map { Unit }
+        } else {
+          repository.updateBankAccount(
+            biz.id,
+            editingBankAccountId,
+            accountName,
+            bankName,
+            accountNumber,
+            openingBalancePaise,
+            notes,
+          )
+        }
+      _isSaving.value = false
+      onResult(res)
+    }
+  }
+
+  fun deleteBankAccount(bankAccountId: String, onResult: (Result<Unit>) -> Unit) {
+    val biz = activeBusiness.value ?: return
+    if (_isSaving.value) return
+    viewModelScope.launch {
+      _isSaving.value = true
+      val res = repository.deleteBankAccount(biz.id, bankAccountId)
+      res.onSuccess {
+        if (_selectedBankAccountId.value == bankAccountId) {
+          _selectedBankAccountId.value = null
+        }
+      }
+      _isSaving.value = false
+      onResult(res)
+    }
+  }
+
+  fun saveBankTransfer(
+    transferType: BankTransferType,
+    sourceBankAccount: BankAccount?,
+    targetBankAccount: BankAccount?,
+    counterpartyLabel: String,
+    amountPaise: Long,
+    dateIso: String,
+    referenceNumber: String?,
+    narration: String?,
+    onResult: (Result<String>) -> Unit,
+  ) {
+    val biz = activeBusiness.value
+    if (biz == null) {
+      onResult(Result.failure(IllegalStateException("Select a business first.")))
+      return
+    }
+    if (_isSaving.value) return
+    viewModelScope.launch {
+      _isSaving.value = true
+      val res =
+        repository.saveBankTransferAtomic(
+          businessId = biz.id,
+          transferType = transferType,
+          sourceBankAccount = sourceBankAccount,
+          targetBankAccount = targetBankAccount,
+          counterpartyLabel = counterpartyLabel,
+          amountPaise = amountPaise,
+          dateIso = dateIso,
+          referenceNumber = referenceNumber,
+          narration = narration,
+        )
+      _isSaving.value = false
+      onResult(res)
+    }
+  }
+
+  // --- LEDGERS ---
+
   fun createLedger(
     name: String,
+    category: LedgerCategory = LedgerCategory.OTHER,
     openingBalancePaise: Long = 0L,
     notes: String? = null,
     onResult: (Result<Ledger>) -> Unit,
@@ -546,7 +777,7 @@ class CashBookViewModel(
     if (_isSaving.value) return
     viewModelScope.launch {
       _isSaving.value = true
-      val res = repository.createLedger(biz.id, name, openingBalancePaise, notes)
+      val res = repository.createLedger(biz.id, name, category, openingBalancePaise, notes)
       _isSaving.value = false
       onResult(res)
     }
@@ -555,6 +786,7 @@ class CashBookViewModel(
   fun updateLedger(
     ledgerId: String,
     name: String,
+    category: LedgerCategory = LedgerCategory.OTHER,
     openingBalancePaise: Long,
     notes: String?,
     onResult: (Result<Unit>) -> Unit,
@@ -563,7 +795,7 @@ class CashBookViewModel(
     if (_isSaving.value) return
     viewModelScope.launch {
       _isSaving.value = true
-      val res = repository.updateLedgerAndTransactions(biz.id, ledgerId, name, openingBalancePaise, notes)
+      val res = repository.updateLedgerAndTransactions(biz.id, ledgerId, name, category, openingBalancePaise, notes)
       _isSaving.value = false
       onResult(res)
     }
@@ -577,11 +809,14 @@ class CashBookViewModel(
       val res = repository.deleteLedger(biz.id, ledgerId)
       res.onSuccess {
         if (_selectedLedgerId.value == ledgerId) _selectedLedgerId.value = null
+        if (_cashBookLedgerFilterId.value == ledgerId) _cashBookLedgerFilterId.value = null
       }
       _isSaving.value = false
       onResult(res)
     }
   }
+
+  // --- CASH BOOK TRANSACTIONS ---
 
   fun saveTransaction(
     editingTransactionId: String?,
@@ -589,6 +824,9 @@ class CashBookViewModel(
     newLedgerName: String?,
     type: TransactionType,
     paymentMode: PaymentMode = PaymentMode.CASH,
+    bankAccountId: String? = null,
+    bankAccountName: String? = null,
+    referenceNumber: String? = null,
     amountPaise: Long,
     dateIso: String,
     narration: String?,
@@ -612,7 +850,7 @@ class CashBookViewModel(
             val trimmedNew = newLedgerName?.trim().orEmpty()
             require(trimmedNew.isNotEmpty()) { "Please select or enter a ledger name." }
             val match = existingLedgers.firstOrNull { it.nameLower == trimmedNew.lowercase() }
-            match ?: repository.createLedger(biz.id, trimmedNew, 0L, null).getOrThrow()
+            match ?: repository.createLedger(biz.id, trimmedNew, LedgerCategory.OTHER, 0L, null).getOrThrow()
           }
 
         val res =
@@ -624,6 +862,9 @@ class CashBookViewModel(
                 ledgerName = resolvedLedger.name,
                 type = type,
                 paymentMode = paymentMode,
+                bankAccountId = bankAccountId,
+                bankAccountName = bankAccountName,
+                referenceNumber = referenceNumber,
                 amountPaise = amountPaise,
                 dateIso = dateIso,
                 narration = narration,
@@ -637,6 +878,9 @@ class CashBookViewModel(
               ledgerName = resolvedLedger.name,
               type = type,
               paymentMode = paymentMode,
+              bankAccountId = bankAccountId,
+              bankAccountName = bankAccountName,
+              referenceNumber = referenceNumber,
               amountPaise = amountPaise,
               dateIso = dateIso,
               narration = narration,
@@ -766,7 +1010,10 @@ class CashBookViewModel(
     totalAmountPaise: Long,
     initialPaidPaise: Long,
     initialPaymentMode: PaymentMode,
+    bankAccountId: String? = null,
+    bankAccountName: String? = null,
     dueDateIso: String?,
+    reminderDateIso: String? = null,
     reminderEnabled: Boolean,
     narration: String?,
     onResult: (Result<String>) -> Unit,
@@ -843,7 +1090,10 @@ class CashBookViewModel(
             totalAmountPaise = totalAmountPaise,
             initialPaidPaise = initialPaidPaise,
             initialPaymentMode = initialPaymentMode,
+            bankAccountId = bankAccountId,
+            bankAccountName = bankAccountName,
             dueDateIso = dueDateIso,
+            reminderDateIso = reminderDateIso,
             reminderEnabled = reminderEnabled,
             narration = narration,
           )
@@ -896,6 +1146,8 @@ class CashBookViewModel(
     voucherRow: VoucherStatusRow?,
     amountPaise: Long,
     paymentMode: PaymentMode,
+    bankAccountId: String? = null,
+    bankAccountName: String? = null,
     dateIso: String,
     narration: String?,
     onResult: (Result<String>) -> Unit,
@@ -938,6 +1190,8 @@ class CashBookViewModel(
           voucherRefNo = refLabel,
           amountPaise = amountPaise,
           paymentMode = paymentMode,
+          bankAccountId = bankAccountId,
+          bankAccountName = bankAccountName,
           dateIso = dateIso,
           narration = narration,
           markLinkedReminderCompleted = completeRemId,
@@ -1047,7 +1301,7 @@ class CashBookViewModel(
     }
   }
 
-  // --- SETTINGS & EXPORTS ---
+  // --- SETTINGS, OPTIONAL PIN & EXPORTS ---
 
   fun saveSettings(
     dateFormat: DateFormatOption,
@@ -1055,10 +1309,26 @@ class CashBookViewModel(
     onResult: (Result<Unit>) -> Unit,
   ) {
     viewModelScope.launch {
-      val res = repository.saveUserSettings(dateFormat, currency, activeBusiness.value?.id)
+      val res = repository.saveUserSettings(dateFormat, currency, defaultBusinessId.value)
       onResult(res)
     }
   }
+
+  fun setAppPin(pin: String, onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val res = repository.setAppPin(pin)
+      onResult(res)
+    }
+  }
+
+  fun disableAppPin(onResult: (Result<Unit>) -> Unit) {
+    viewModelScope.launch {
+      val res = repository.disableAppPin()
+      onResult(res)
+    }
+  }
+
+  suspend fun verifyAppPin(pin: String): Boolean = repository.verifyAppPin(pin)
 
   fun generateCashBookXlsxFile(context: Context): Result<File> =
     runCatching {
@@ -1118,6 +1388,7 @@ class CashBookViewModel(
     context: Context,
     reportType: ExportReportType,
     selectedPartyId: String? = null,
+    selectedBankAccountId: String? = _selectedBankAccountId.value,
   ): Result<File> =
     runCatching {
       val biz = activeBusiness.value ?: error("No business selected")
@@ -1131,6 +1402,10 @@ class CashBookViewModel(
           dateBounds = resolvedDateBounds.value,
           dateFormat = currentDateFormat.value,
           selectedPartyId = selectedPartyId,
+          bankAccounts = (bankAccountsState.value as? UiState.Success)?.data ?: emptyList(),
+          transactions = (transactionsState.value as? UiState.Success)?.data ?: emptyList(),
+          ledgers = (ledgersState.value as? UiState.Success)?.data ?: emptyList(),
+          selectedBankAccountId = selectedBankAccountId,
         )
       val safeName = sanitizeFilename("${biz.name}_${reportType.fileSuffix}")
       val file = prepareExportFile(context, "$safeName.xlsx")
@@ -1144,6 +1419,7 @@ class CashBookViewModel(
     context: Context,
     reportType: ExportReportType,
     selectedPartyId: String? = null,
+    selectedBankAccountId: String? = _selectedBankAccountId.value,
   ): Result<File> =
     runCatching {
       val biz = activeBusiness.value ?: error("No business selected")
@@ -1157,6 +1433,10 @@ class CashBookViewModel(
           dateBounds = resolvedDateBounds.value,
           dateFormat = currentDateFormat.value,
           selectedPartyId = selectedPartyId,
+          bankAccounts = (bankAccountsState.value as? UiState.Success)?.data ?: emptyList(),
+          transactions = (transactionsState.value as? UiState.Success)?.data ?: emptyList(),
+          ledgers = (ledgersState.value as? UiState.Success)?.data ?: emptyList(),
+          selectedBankAccountId = selectedBankAccountId,
         )
       val safeName = sanitizeFilename("${biz.name}_${reportType.fileSuffix}")
       val file = prepareExportFile(context, "$safeName.pdf")

@@ -269,8 +269,8 @@ fun TradingScreen(
         val exportType =
           when (voucherType) {
             VoucherType.SALE -> if (showLedgerSummaryMode) ExportReportType.SERVICE_WISE_SALES else ExportReportType.SALES_ACCOUNT
-            VoucherType.PURCHASE -> ExportReportType.PURCHASE_ACCOUNT
-            VoucherType.EXPENSE -> ExportReportType.EXPENSES_ACCOUNT
+            VoucherType.PURCHASE -> if (showLedgerSummaryMode) ExportReportType.PURCHASE_LEDGER_WISE else ExportReportType.PURCHASE_ACCOUNT
+            VoucherType.EXPENSE -> if (showLedgerSummaryMode) ExportReportType.EXPENSE_LEDGER_WISE else ExportReportType.EXPENSES_ACCOUNT
           }
 
         val filteredRows =

@@ -62,6 +62,8 @@ import com.example.model.CashTransaction
 import com.example.model.CurrencyOption
 import com.example.model.DateFilterPreset
 import com.example.model.DateFormatOption
+import com.example.model.Ledger
+import com.example.model.SourceModule
 import com.example.model.TransactionType
 import com.example.model.TransactionWithBalance
 import com.example.model.TypeFilter
@@ -75,12 +77,15 @@ import com.example.ui.theme.TabularMonoFontFamily
 fun CashBookScreen(
   activeBusiness: Business?,
   report: CashBookReport?,
+  ledgers: List<Ledger> = emptyList(),
+  selectedLedgerFilterId: String? = null,
   datePreset: DateFilterPreset,
   dateBounds: DateRangeBounds,
   typeFilter: TypeFilter,
   searchQuery: String,
   dateFormat: DateFormatOption,
   currency: CurrencyOption,
+  onSelectLedgerFilter: (String?) -> Unit = {},
   onSelectDatePreset: (DateFilterPreset) -> Unit,
   onCustomDateRange: (String?, String?) -> Unit,
   onSelectTypeFilter: (TypeFilter) -> Unit,
@@ -121,7 +126,7 @@ fun CashBookScreen(
           OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search ledger name or narration...") },
+            placeholder = { Text("Search ledger, ref no., bank, or narration...") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
               if (searchQuery.isNotEmpty()) {
@@ -161,7 +166,7 @@ fun CashBookScreen(
       // Type Filter Chips (All / Cash In / Cash Out)
       item {
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           TypeFilter.entries.forEach { tf ->
@@ -171,6 +176,31 @@ fun CashBookScreen(
               label = { Text(tf.label) },
               modifier = Modifier.testTag("type_filter_${tf.name.lowercase()}"),
             )
+          }
+        }
+      }
+
+      if (ledgers.isNotEmpty()) {
+        item {
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            FilterChip(
+              selected = selectedLedgerFilterId == null,
+              onClick = { onSelectLedgerFilter(null) },
+              label = { Text("All Ledgers") },
+              modifier = Modifier.testTag("cashbook_ledger_filter_all"),
+            )
+            ledgers.forEach { ledger ->
+              FilterChip(
+                selected = selectedLedgerFilterId == ledger.id,
+                onClick = {
+                  onSelectLedgerFilter(if (selectedLedgerFilterId == ledger.id) null else ledger.id)
+                },
+                label = { Text(ledger.name) },
+              )
+            }
           }
         }
       }
@@ -418,9 +448,20 @@ fun CashBookScreen(
                 color = MaterialTheme.colorScheme.onSurface,
               )
 
-              if (!txn.narration.isNullOrBlank()) {
+              val metaLine = buildString {
+                txn.bankAccountName?.takeIf { it.isNotBlank() }?.let { append("Bank: $it") }
+                txn.referenceNumber?.takeIf { it.isNotBlank() }?.let {
+                  if (isNotEmpty()) append(" • ")
+                  append("Ref: $it")
+                }
+                txn.narration?.takeIf { it.isNotBlank() }?.let {
+                  if (isNotEmpty()) append(" • ")
+                  append(it)
+                }
+              }
+              if (metaLine.isNotEmpty()) {
                 Text(
-                  text = txn.narration,
+                  text = metaLine,
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 2,
@@ -479,6 +520,8 @@ fun CashBookScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           DetailRow("Type", txn.transactionType.label)
           DetailRow("Payment Mode", txn.resolvedPaymentMode.label)
+          txn.bankAccountName?.takeIf { it.isNotBlank() }?.let { DetailRow("Bank Account", it) }
+          txn.referenceNumber?.takeIf { it.isNotBlank() }?.let { DetailRow("Reference No.", it) }
           DetailRow("Source", txn.resolvedSourceModule.label)
           DetailRow("Date", AccountingFormatters.formatIsoDate(txn.dateIso, dateFormat))
           DetailRow("Ledger", txn.ledgerName)
@@ -494,13 +537,15 @@ fun CashBookScreen(
         }
       },
       confirmButton = {
-        Button(
-          onClick = {
-            viewingEntry = null
-            onEditTransactionClick(txn)
+        if (txn.resolvedSourceModule != SourceModule.BANK) {
+          Button(
+            onClick = {
+              viewingEntry = null
+              onEditTransactionClick(txn)
+            }
+          ) {
+            Text("Edit")
           }
-        ) {
-          Text("Edit")
         }
       },
       dismissButton = {

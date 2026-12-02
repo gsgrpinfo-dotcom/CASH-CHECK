@@ -50,8 +50,11 @@ fun BusinessFormDialog(
   isSaving: Boolean,
   onSave: (
     name: String,
+    ownerName: String?,
     address: String?,
     mobile: String?,
+    email: String?,
+    gstin: String?,
     openingBalancePaise: Long,
     openingBankBalancePaise: Long,
     openingBalanceDate: String,
@@ -60,8 +63,11 @@ fun BusinessFormDialog(
   onDismiss: () -> Unit,
 ) {
   var name by remember(initialBusiness) { mutableStateOf(initialBusiness?.name ?: "") }
+  var ownerName by remember(initialBusiness) { mutableStateOf(initialBusiness?.ownerName ?: "") }
   var address by remember(initialBusiness) { mutableStateOf(initialBusiness?.address ?: "") }
   var mobile by remember(initialBusiness) { mutableStateOf(initialBusiness?.mobile ?: "") }
+  var email by remember(initialBusiness) { mutableStateOf(initialBusiness?.email ?: "") }
+  var gstin by remember(initialBusiness) { mutableStateOf(initialBusiness?.gstin ?: "") }
   var openingBalanceText by remember(initialBusiness) {
     mutableStateOf(
       if (initialBusiness != null) AccountingFormatters.formatPlainDecimal(initialBusiness.openingBalancePaise)
@@ -113,6 +119,16 @@ fun BusinessFormDialog(
         )
 
         OutlinedTextField(
+          value = ownerName,
+          onValueChange = { ownerName = it.take(100) },
+          label = { Text("Owner Name (Optional)") },
+          placeholder = { Text("e.g., Rajesh Sharma") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+          modifier = Modifier.fillMaxWidth().testTag("business_owner_input"),
+        )
+
+        OutlinedTextField(
           value = address,
           onValueChange = { address = it.take(300) },
           label = { Text("Business Address (Optional)") },
@@ -130,6 +146,25 @@ fun BusinessFormDialog(
           singleLine = true,
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
           modifier = Modifier.fillMaxWidth().testTag("business_mobile_input"),
+        )
+
+        OutlinedTextField(
+          value = email,
+          onValueChange = { email = it.take(120) },
+          label = { Text("Email (Optional)") },
+          placeholder = { Text("accounts@business.com") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+          modifier = Modifier.fillMaxWidth().testTag("business_email_input"),
+        )
+
+        OutlinedTextField(
+          value = gstin,
+          onValueChange = { gstin = it.uppercase().take(20) },
+          label = { Text("GSTIN (Optional)") },
+          placeholder = { Text("22AAAAA0000A1Z5") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("business_gstin_input"),
         )
 
         OutlinedTextField(
@@ -219,8 +254,11 @@ fun BusinessFormDialog(
           }
           onSave(
             trimmedName,
+            ownerName.trim().takeIf { it.isNotEmpty() },
             address.trim().takeIf { it.isNotEmpty() },
             mobile.trim().takeIf { it.isNotEmpty() },
+            email.trim().takeIf { it.isNotEmpty() },
+            gstin.trim().uppercase().takeIf { it.isNotEmpty() },
             cashPaise,
             bankPaise,
             openingDateIso,

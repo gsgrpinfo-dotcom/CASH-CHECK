@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountingFormatters
+import com.example.model.BankAccount
 import com.example.model.CurrencyOption
 import com.example.model.DateFormatOption
 import com.example.model.PartySummary
@@ -61,6 +63,7 @@ import com.example.ui.theme.LocalCashBookColors
 fun SettlementDialog(
   settlementType: SettlementType,
   partySummaries: List<PartySummary>,
+  bankAccounts: List<BankAccount> = emptyList(),
   initialPartyId: String? = null,
   initialVoucherRow: VoucherStatusRow? = null,
   dateFormat: DateFormatOption,
@@ -73,6 +76,8 @@ fun SettlementDialog(
     voucherRow: VoucherStatusRow?,
     amountPaise: Long,
     paymentMode: PaymentMode,
+    bankAccountId: String?,
+    bankAccountName: String?,
     dateIso: String,
     narration: String?,
   ) -> Unit,
@@ -104,6 +109,9 @@ fun SettlementDialog(
     )
   }
   var paymentMode by remember { mutableStateOf(PaymentMode.CASH) }
+  var selectedBankAccount by remember(bankAccounts) {
+    mutableStateOf(bankAccounts.firstOrNull { it.isDefault } ?: bankAccounts.firstOrNull())
+  }
   var dateIso by remember { mutableStateOf(AccountingFormatters.todayIso()) }
   var narration by remember { mutableStateOf("") }
   var errorText by remember { mutableStateOf<String?>(null) }
@@ -271,6 +279,21 @@ fun SettlementDialog(
             }
           }
 
+          if (paymentMode == PaymentMode.BANK && bankAccounts.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              bankAccounts.forEach { acct ->
+                FilterChip(
+                  selected = selectedBankAccount?.id == acct.id,
+                  onClick = { selectedBankAccount = acct },
+                  label = { Text(acct.accountName) },
+                )
+              }
+            }
+          }
+
           OutlinedTextField(
             value = AccountingFormatters.formatIsoDate(dateIso, dateFormat),
             onValueChange = {},
@@ -325,6 +348,8 @@ fun SettlementDialog(
             vRow,
             paise,
             paymentMode,
+            if (paymentMode == PaymentMode.BANK) selectedBankAccount?.id else null,
+            if (paymentMode == PaymentMode.BANK) selectedBankAccount?.accountName else null,
             dateIso,
             narration.trim().takeIf { it.isNotEmpty() },
           )

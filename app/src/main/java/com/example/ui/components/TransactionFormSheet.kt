@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountingFormatters
+import com.example.model.BankAccount
 import com.example.model.CashTransaction
 import com.example.model.CurrencyOption
 import com.example.model.DateFormatOption
@@ -77,6 +78,7 @@ fun TransactionFormSheet(
   editingTransaction: CashTransaction?,
   initialType: TransactionType,
   ledgers: List<Ledger>,
+  bankAccounts: List<BankAccount> = emptyList(),
   narrationSuggestions: List<String>,
   dateFormat: DateFormatOption,
   currency: CurrencyOption,
@@ -87,6 +89,9 @@ fun TransactionFormSheet(
     newLedgerName: String?,
     type: TransactionType,
     paymentMode: PaymentMode,
+    bankAccountId: String?,
+    bankAccountName: String?,
+    referenceNumber: String?,
     amountPaise: Long,
     dateIso: String,
     narration: String?,
@@ -102,6 +107,16 @@ fun TransactionFormSheet(
   }
   var paymentMode by remember(editingTransaction) {
     mutableStateOf(editingTransaction?.resolvedPaymentMode ?: PaymentMode.CASH)
+  }
+  var selectedBankAccount by remember(editingTransaction, bankAccounts) {
+    mutableStateOf(
+      editingTransaction?.bankAccountId?.let { id -> bankAccounts.firstOrNull { it.id == id } }
+        ?: bankAccounts.firstOrNull { it.isDefault }
+        ?: bankAccounts.firstOrNull()
+    )
+  }
+  var referenceText by remember(editingTransaction) {
+    mutableStateOf(editingTransaction?.referenceNumber ?: "")
   }
   var dateIso by remember(editingTransaction) {
     mutableStateOf(editingTransaction?.dateIso ?: AccountingFormatters.todayIso())
@@ -153,6 +168,9 @@ fun TransactionFormSheet(
       if (matchedExisting == null) typedLedger else null,
       type,
       paymentMode,
+      if (paymentMode == PaymentMode.BANK) selectedBankAccount?.id else null,
+      if (paymentMode == PaymentMode.BANK) selectedBankAccount?.accountName else null,
+      referenceText.trim().takeIf { it.isNotEmpty() },
       amountPaise,
       parsedIso,
       narrationText.trim().takeIf { it.isNotEmpty() },
@@ -161,6 +179,7 @@ fun TransactionFormSheet(
 
     if (addAnother && editingTransaction == null) {
       amountText = ""
+      referenceText = ""
       narrationText = ""
       errorText = null
     }
@@ -288,6 +307,28 @@ fun TransactionFormSheet(
             label = { Text(mode.label) },
             modifier = Modifier.testTag("mode_${mode.name.lowercase()}"),
           )
+        }
+      }
+
+      if (paymentMode == PaymentMode.BANK && bankAccounts.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = "Bank Account:",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            bankAccounts.forEach { acct ->
+              FilterChip(
+                selected = selectedBankAccount?.id == acct.id,
+                onClick = { selectedBankAccount = acct },
+                label = { Text(acct.accountName) },
+              )
+            }
+          }
         }
       }
 
@@ -420,20 +461,30 @@ fun TransactionFormSheet(
         }
       }
 
-      // Amount Field
-      OutlinedTextField(
-        value = amountText,
-        onValueChange = {
-          amountText = it
-          errorText = null
-        },
-        label = { Text("Amount (${currency.symbol}) *") },
-        placeholder = { Text("0.00") },
-        prefix = { Text("${currency.symbol} ") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = Modifier.fillMaxWidth().testTag("txn_amount_input"),
-      )
+      // Amount & Reference No. Fields
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+          value = amountText,
+          onValueChange = {
+            amountText = it
+            errorText = null
+          },
+          label = { Text("Amount (${currency.symbol}) *") },
+          placeholder = { Text("0.00") },
+          prefix = { Text("${currency.symbol} ") },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+          modifier = Modifier.weight(1.2f).testTag("txn_amount_input"),
+        )
+        OutlinedTextField(
+          value = referenceText,
+          onValueChange = { referenceText = it.take(60) },
+          label = { Text("Ref / Voucher No.") },
+          placeholder = { Text("Optional") },
+          singleLine = true,
+          modifier = Modifier.weight(1f).testTag("txn_ref_input"),
+        )
+      }
 
       // Narration + Previously Used Narration Suggestions
       OutlinedTextField(

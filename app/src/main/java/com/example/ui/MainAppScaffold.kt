@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
@@ -64,18 +65,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.auth.signOut
 import com.example.domain.AccountingFormatters
 import com.example.domain.ExportReportType
 import com.example.model.AccountingVoucher
+import com.example.model.BankAccount
+import com.example.model.BankTransferType
 import com.example.model.Business
 import com.example.model.CashTransaction
 import com.example.model.SettlementType
 import com.example.model.TransactionType
 import com.example.model.VoucherStatusRow
 import com.example.model.VoucherType
+import com.example.ui.components.BankAccountFormDialog
+import com.example.ui.components.BankTransactionDialog
 import com.example.ui.components.BusinessFormDialog
 import com.example.ui.components.BusinessSelectorHeader
 import com.example.ui.components.OpeningBalanceDialog
@@ -83,6 +86,7 @@ import com.example.ui.components.SettlementDialog
 import com.example.ui.components.TransactionFormSheet
 import com.example.ui.components.VoucherFormSheet
 import com.example.ui.components.shareGeneratedFile
+import com.example.ui.screens.BankBookScreen
 import com.example.ui.screens.BusinessesScreen
 import com.example.ui.screens.CashBookScreen
 import com.example.ui.screens.DashboardScreen
@@ -93,8 +97,6 @@ import com.example.ui.screens.ReportsExportScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TradingScreen
 import com.example.ui.theme.LocalCashBookColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import java.io.File
 import java.io.FileInputStream
 import kotlinx.coroutines.launch
@@ -102,6 +104,7 @@ import kotlinx.coroutines.launch
 enum class AppDestination(val label: String, val icon: ImageVector) {
   DASHBOARD("Dashboard", Icons.Filled.Dashboard),
   CASH_BOOK("Cash Book", Icons.AutoMirrored.Filled.ReceiptLong),
+  BANK_BOOK("Bank Book", Icons.Filled.AccountBalance),
   TRADING("Trade", Icons.Filled.PointOfSale),
   PARTIES("Parties", Icons.Filled.People),
   LEDGERS("Ledgers", Icons.Filled.Book),
@@ -119,15 +122,19 @@ fun MainAppScaffold(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val snackbarHostState = remember { SnackbarHostState() }
-  val credentialManager = remember(context) { CredentialManager.create(context) }
-  val firebaseUser = Firebase.auth.currentUser
 
   val businessesState by viewModel.businessesState.collectAsStateWithLifecycle()
   val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
+  val defaultBusinessId by viewModel.defaultBusinessId.collectAsStateWithLifecycle()
+  val pinEnabled by viewModel.pinEnabled.collectAsStateWithLifecycle()
+
   val ledgersState by viewModel.ledgersState.collectAsStateWithLifecycle()
+  val bankAccountsState by viewModel.bankAccountsState.collectAsStateWithLifecycle()
   val transactionsState by viewModel.transactionsState.collectAsStateWithLifecycle()
   val dashboardSummary by viewModel.dashboardSummary.collectAsStateWithLifecycle()
   val cashBookReport by viewModel.cashBookReport.collectAsStateWithLifecycle()
+  val fullPeriodCashBookReport by viewModel.fullPeriodCashBookReport.collectAsStateWithLifecycle()
+  val bankBookReport by viewModel.bankBookReport.collectAsStateWithLifecycle()
   val allLedgerSummaries by viewModel.allLedgerSummaries.collectAsStateWithLifecycle()
   val selectedLedgerSummary by viewModel.selectedLedgerSummary.collectAsStateWithLifecycle()
 
@@ -152,12 +159,16 @@ fun MainAppScaffold(
   val dateBounds by viewModel.resolvedDateBounds.collectAsStateWithLifecycle()
   val typeFilter by viewModel.typeFilter.collectAsStateWithLifecycle()
   val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+  val cashBookLedgerFilterId by viewModel.cashBookLedgerFilterId.collectAsStateWithLifecycle()
   val ledgerSearchQuery by viewModel.ledgerSearchQuery.collectAsStateWithLifecycle()
+  val selectedBankAccountId by viewModel.selectedBankAccountId.collectAsStateWithLifecycle()
+  val bankBookSearchQuery by viewModel.bankBookSearchQuery.collectAsStateWithLifecycle()
   val narrationSuggestions by viewModel.narrationSuggestions.collectAsStateWithLifecycle()
   val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
 
   val businessesList = (businessesState as? UiState.Success)?.data ?: emptyList()
   val ledgersList = (ledgersState as? UiState.Success)?.data ?: emptyList()
+  val bankAccountsList = (bankAccountsState as? UiState.Success)?.data ?: emptyList()
   val partiesList = (partiesState as? UiState.Success)?.data ?: emptyList()
   val accountLedgersList = (accountLedgersState as? UiState.Success)?.data ?: emptyList()
   val settlementsList = (settlementsState as? UiState.Success)?.data ?: emptyList()
@@ -169,6 +180,11 @@ fun MainAppScaffold(
   var showBusinessDialog by remember { mutableStateOf(false) }
   var editingBusiness by remember { mutableStateOf<Business?>(null) }
   var editingOpeningBalanceBusiness by remember { mutableStateOf<Business?>(null) }
+
+  var showBankAccountDialog by remember { mutableStateOf(false) }
+  var editingBankAccount by remember { mutableStateOf<BankAccount?>(null) }
+  var showBankTransferDialog by remember { mutableStateOf(false) }
+  var initialBankTransferType by remember { mutableStateOf(BankTransferType.BANK_DEPOSIT) }
 
   var showTxnSheet by remember { mutableStateOf(false) }
   var editingTransaction by remember { mutableStateOf<CashTransaction?>(null) }
@@ -300,6 +316,7 @@ fun MainAppScaffold(
           val secondaryDestinations =
             setOf(
               AppDestination.MORE,
+              AppDestination.BANK_BOOK,
               AppDestination.LEDGERS,
               AppDestination.REMINDERS,
               AppDestination.REPORTS,
@@ -339,6 +356,7 @@ fun MainAppScaffold(
             listOf(
               AppDestination.DASHBOARD,
               AppDestination.CASH_BOOK,
+              AppDestination.BANK_BOOK,
               AppDestination.TRADING,
               AppDestination.PARTIES,
               AppDestination.LEDGERS,
@@ -408,8 +426,12 @@ fun MainAppScaffold(
                   summary = dashboardSummary,
                   transactionsState = transactionsState,
                   urgentReminderCount = urgentReminderCount,
+                  datePreset = datePreset,
+                  dateBounds = dateBounds,
                   dateFormat = dateFormat,
                   currency = currency,
+                  onSelectDatePreset = { viewModel.setDatePreset(it) },
+                  onCustomDateRange = { s, e -> viewModel.setCustomDateRange(s, e) },
                   onCreateBusinessClick = {
                     editingBusiness = null
                     showBusinessDialog = true
@@ -436,6 +458,7 @@ fun MainAppScaffold(
                     settlementInitialVoucherRow = null
                     showSettlementDialog = true
                   },
+                  onOpenBankBookClick = { currentDestination = AppDestination.BANK_BOOK },
                   onOpenDebtorsClick = {
                     partiesInitialTab = 0
                     currentDestination = AppDestination.PARTIES
@@ -458,12 +481,15 @@ fun MainAppScaffold(
                 CashBookScreen(
                   activeBusiness = activeBusiness,
                   report = cashBookReport,
+                  ledgers = ledgersList,
+                  selectedLedgerFilterId = cashBookLedgerFilterId,
                   datePreset = datePreset,
                   dateBounds = dateBounds,
                   typeFilter = typeFilter,
                   searchQuery = searchQuery,
                   dateFormat = dateFormat,
                   currency = currency,
+                  onSelectLedgerFilter = { viewModel.setCashBookLedgerFilter(it) },
                   onSelectDatePreset = { viewModel.setDatePreset(it) },
                   onCustomDateRange = { s, e -> viewModel.setCustomDateRange(s, e) },
                   onSelectTypeFilter = { viewModel.setTypeFilter(it) },
@@ -483,6 +509,69 @@ fun MainAppScaffold(
                       res.onSuccess { showToast("Transaction deleted & balances recalculated.") }
                         .onFailure { err -> showToast("Delete failed: ${err.localizedMessage}") }
                     }
+                  },
+                  onCreateBusinessClick = {
+                    editingBusiness = null
+                    showBusinessDialog = true
+                  },
+                )
+
+              AppDestination.BANK_BOOK ->
+                BankBookScreen(
+                  activeBusiness = activeBusiness,
+                  report = bankBookReport,
+                  bankAccounts = bankAccountsList,
+                  selectedBankAccountId = selectedBankAccountId,
+                  datePreset = datePreset,
+                  dateBounds = dateBounds,
+                  searchQuery = bankBookSearchQuery,
+                  dateFormat = dateFormat,
+                  currency = currency,
+                  onSelectBankAccount = { viewModel.selectBankAccount(it) },
+                  onSelectDatePreset = { viewModel.setDatePreset(it) },
+                  onCustomDateRange = { s, e -> viewModel.setCustomDateRange(s, e) },
+                  onSearchQueryChange = { viewModel.setBankBookSearchQuery(it) },
+                  onAddBankAccountClick = {
+                    editingBankAccount = null
+                    showBankAccountDialog = true
+                  },
+                  onEditBankAccountClick = { acct ->
+                    editingBankAccount = acct
+                    showBankAccountDialog = true
+                  },
+                  onDeleteBankAccount = { acct ->
+                    viewModel.deleteBankAccount(acct.id) { res ->
+                      res.onSuccess { showToast("Bank account \"${acct.accountName}\" deleted.") }
+                        .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
+                    }
+                  },
+                  onNewBankTransferClick = { transferType ->
+                    initialBankTransferType = transferType
+                    showBankTransferDialog = true
+                  },
+                  onDeleteTransaction = { txn ->
+                    viewModel.deleteTransaction(txn.id) { res ->
+                      res.onSuccess { showToast("Bank entry deleted & balances recalculated.") }
+                        .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
+                    }
+                  },
+                  onExportBankBookExcel = {
+                    saveFileViaSaf(
+                      viewModel.generateModuleReportXlsxFile(
+                        context = context,
+                        reportType = ExportReportType.BANK_BOOK,
+                        selectedBankAccountId = selectedBankAccountId,
+                      )
+                    )
+                  },
+                  onExportBankBookPdf = {
+                    saveFileViaSaf(
+                      viewModel.generateModuleReportPdfFile(
+                        context = context,
+                        reportType = ExportReportType.BANK_BOOK,
+                        selectedBankAccountId = selectedBankAccountId,
+                      )
+                    )
                   },
                   onCreateBusinessClick = {
                     editingBusiness = null
@@ -605,16 +694,16 @@ fun MainAppScaffold(
                   onLedgerSearchChange = { viewModel.setLedgerSearchQuery(it) },
                   onSelectDatePreset = { viewModel.setDatePreset(it) },
                   onCustomDateRange = { s, e -> viewModel.setCustomDateRange(s, e) },
-                  onCreateLedger = { name, opening, notes ->
-                    viewModel.createLedger(name, opening, notes) { res ->
+                  onCreateLedger = { name, category, opening, notes ->
+                    viewModel.createLedger(name, category, opening, notes) { res ->
                       res.onSuccess { created ->
                         viewModel.selectLedger(created.id)
                         showToast("Ledger \"${created.name}\" saved.")
                       }.onFailure { err -> showToast("Error: ${err.localizedMessage}") }
                     }
                   },
-                  onUpdateLedger = { ledgerId, name, opening, notes ->
-                    viewModel.updateLedger(ledgerId, name, opening, notes) { res ->
+                  onUpdateLedger = { ledgerId, name, category, opening, notes ->
+                    viewModel.updateLedger(ledgerId, name, category, opening, notes) { res ->
                       res.onSuccess { showToast("Ledger updated.") }
                         .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
                     }
@@ -690,8 +779,9 @@ fun MainAppScaffold(
               AppDestination.REPORTS ->
                 ReportsExportScreen(
                   activeBusiness = activeBusiness,
-                  cashBookReport = viewModel.fullPeriodCashBookReport.collectAsStateWithLifecycle().value,
+                  cashBookReport = fullPeriodCashBookReport,
                   ledgerSummaries = allLedgerSummaries,
+                  bankAccounts = bankAccountsList,
                   debtorSummaries = debtorSummaries,
                   creditorSummaries = creditorSummaries,
                   journalEntries = journalEntriesList,
@@ -733,18 +823,22 @@ fun MainAppScaffold(
                       "Share Ledger PDF",
                     )
                   },
-                  onSaveModuleExcel = { rType, pId -> saveFileViaSaf(viewModel.generateModuleReportXlsxFile(context, rType, pId)) },
-                  onShareModuleExcel = { rType, pId ->
+                  onSaveModuleExcel = { rType, pId, bankId ->
+                    saveFileViaSaf(viewModel.generateModuleReportXlsxFile(context, rType, pId, bankId))
+                  },
+                  onShareModuleExcel = { rType, pId, bankId ->
                     shareFile(
-                      viewModel.generateModuleReportXlsxFile(context, rType, pId),
+                      viewModel.generateModuleReportXlsxFile(context, rType, pId, bankId),
                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                       "Share ${rType.title} Excel",
                     )
                   },
-                  onSaveModulePdf = { rType, pId -> saveFileViaSaf(viewModel.generateModuleReportPdfFile(context, rType, pId)) },
-                  onShareModulePdf = { rType, pId ->
+                  onSaveModulePdf = { rType, pId, bankId ->
+                    saveFileViaSaf(viewModel.generateModuleReportPdfFile(context, rType, pId, bankId))
+                  },
+                  onShareModulePdf = { rType, pId, bankId ->
                     shareFile(
-                      viewModel.generateModuleReportPdfFile(context, rType, pId),
+                      viewModel.generateModuleReportPdfFile(context, rType, pId, bankId),
                       "application/pdf",
                       "Share ${rType.title} PDF",
                     )
@@ -759,12 +853,19 @@ fun MainAppScaffold(
                 BusinessesScreen(
                   businesses = businessesList,
                   activeBusinessId = activeBusiness?.id,
+                  defaultBusinessId = defaultBusinessId,
                   dateFormat = dateFormat,
                   currency = currency,
                   onSelectBusiness = { id ->
                     viewModel.selectBusiness(id)
                     currentDestination = AppDestination.DASHBOARD
                     showToast("Switched active business.")
+                  },
+                  onSetDefaultBusiness = { id ->
+                    viewModel.setDefaultBusiness(id) { res ->
+                      res.onSuccess { showToast("Default startup business updated.") }
+                        .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
+                    }
                   },
                   onAddBusinessClick = {
                     editingBusiness = null
@@ -785,11 +886,10 @@ fun MainAppScaffold(
 
               AppDestination.SETTINGS ->
                 SettingsScreen(
-                  userDisplayName = firebaseUser?.displayName,
-                  userEmail = firebaseUser?.email,
                   dateFormat = dateFormat,
                   currency = currency,
                   businessCount = businessesList.size,
+                  pinEnabled = pinEnabled,
                   onOpenBusinessManagement = { currentDestination = AppDestination.BUSINESSES },
                   onChangeDateFormat = { fmt ->
                     viewModel.saveSettings(fmt, currency) { res ->
@@ -799,6 +899,18 @@ fun MainAppScaffold(
                   onChangeCurrency = { curr ->
                     viewModel.saveSettings(dateFormat, curr) { res ->
                       res.onSuccess { showToast("Currency updated to ${curr.code}.") }
+                    }
+                  },
+                  onSetPin = { pin ->
+                    viewModel.setAppPin(pin) { res ->
+                      res.onSuccess { showToast("Optional 4-digit App PIN enabled.") }
+                        .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
+                    }
+                  },
+                  onDisablePin = {
+                    viewModel.disableAppPin { res ->
+                      res.onSuccess { showToast("App PIN lock removed.") }
+                        .onFailure { err -> showToast("Error: ${err.localizedMessage}") }
                     }
                   },
                   onExportBackupClick = {
@@ -815,7 +927,6 @@ fun MainAppScaffold(
                   onRestoreBackupClick = {
                     restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                   },
-                  onLogoutClick = { signOut(credentialManager = credentialManager, scope = scope) },
                 )
 
               AppDestination.MORE ->
@@ -837,17 +948,40 @@ fun MainAppScaffold(
       dateFormat = dateFormat,
       currency = currency,
       isSaving = isSaving,
-      onSave = { name, address, mobile, openingCashPaise, openingBankPaise, openingDate, fy ->
+      onSave = { name, ownerName, address, mobile, email, gstin, openingCashPaise, openingBankPaise, openingDate, fy ->
         val existing = editingBusiness
         if (existing == null) {
-          viewModel.createBusiness(name, address, mobile, openingCashPaise, openingBankPaise, openingDate, fy) { res ->
+          viewModel.createBusiness(
+            name = name,
+            ownerName = ownerName,
+            address = address,
+            mobile = mobile,
+            email = email,
+            gstin = gstin,
+            openingBalancePaise = openingCashPaise,
+            openingBankBalancePaise = openingBankPaise,
+            openingBalanceDate = openingDate,
+            financialYear = fy,
+          ) { res ->
             res.onSuccess {
               showBusinessDialog = false
               showToast("Business \"$name\" created.")
             }.onFailure { err -> showToast("Failed: ${err.localizedMessage}") }
           }
         } else {
-          viewModel.updateBusiness(existing.id, name, address, mobile, openingCashPaise, openingBankPaise, openingDate, fy) { res ->
+          viewModel.updateBusiness(
+            businessId = existing.id,
+            name = name,
+            ownerName = ownerName,
+            address = address,
+            mobile = mobile,
+            email = email,
+            gstin = gstin,
+            openingBalancePaise = openingCashPaise,
+            openingBankBalancePaise = openingBankPaise,
+            openingBalanceDate = openingDate,
+            financialYear = fy,
+          ) { res ->
             res.onSuccess {
               showBusinessDialog = false
               editingBusiness = null
@@ -881,23 +1015,84 @@ fun MainAppScaffold(
     )
   }
 
+  if (showBankAccountDialog) {
+    BankAccountFormDialog(
+      initialAccount = editingBankAccount,
+      currency = currency,
+      isSaving = isSaving,
+      onSave = { accountName, bankName, accountNumber, openingBalancePaise, notes ->
+        viewModel.saveBankAccount(
+          editingBankAccountId = editingBankAccount?.id,
+          accountName = accountName,
+          bankName = bankName,
+          accountNumber = accountNumber,
+          openingBalancePaise = openingBalancePaise,
+          notes = notes,
+        ) { res ->
+          res.onSuccess {
+            showBankAccountDialog = false
+            editingBankAccount = null
+            showToast("Bank account saved.")
+          }.onFailure { err -> showToast("Failed: ${err.localizedMessage}") }
+        }
+      },
+      onDismiss = {
+        showBankAccountDialog = false
+        editingBankAccount = null
+      },
+    )
+  }
+
+  if (showBankTransferDialog && activeBusiness != null) {
+    BankTransactionDialog(
+      bankAccounts = bankAccountsList,
+      initialTransferType = initialBankTransferType,
+      initialAccountId = selectedBankAccountId,
+      dateFormat = dateFormat,
+      currency = currency,
+      isSaving = isSaving,
+      onSave = { transferType, sourceAccount, targetAccount, counterpartyLabel, amountPaise, dateIso, referenceNumber, narration ->
+        viewModel.saveBankTransfer(
+          transferType = transferType,
+          sourceBankAccount = sourceAccount,
+          targetBankAccount = targetAccount,
+          counterpartyLabel = counterpartyLabel,
+          amountPaise = amountPaise,
+          dateIso = dateIso,
+          referenceNumber = referenceNumber,
+          narration = narration,
+        ) { res ->
+          res.onSuccess {
+            showBankTransferDialog = false
+            showToast("${transferType.label} saved.")
+          }.onFailure { err -> showToast("Failed: ${err.localizedMessage}") }
+        }
+      },
+      onDismiss = { showBankTransferDialog = false },
+    )
+  }
+
   if (showTxnSheet && activeBusiness != null) {
     TransactionFormSheet(
       businessName = activeBusiness!!.name,
       editingTransaction = editingTransaction,
       initialType = initialTxnType,
       ledgers = ledgersList,
+      bankAccounts = bankAccountsList,
       narrationSuggestions = narrationSuggestions,
       dateFormat = dateFormat,
       currency = currency,
       isSaving = isSaving,
-      onSave = { editId, ledgerId, newLedgerName, type, paymentMode, amountPaise, dateIso, narration, addAnother ->
+      onSave = { editId, ledgerId, newLedgerName, type, paymentMode, bankAccountId, bankAccountName, refNo, amountPaise, dateIso, narration, addAnother ->
         viewModel.saveTransaction(
           editingTransactionId = editId,
           ledgerId = ledgerId,
           newLedgerName = newLedgerName,
           type = type,
           paymentMode = paymentMode,
+          bankAccountId = bankAccountId,
+          bankAccountName = bankAccountName,
+          referenceNumber = refNo,
           amountPaise = amountPaise,
           dateIso = dateIso,
           narration = narration,
@@ -925,10 +1120,11 @@ fun MainAppScaffold(
       editingVoucher = editingVoucher,
       parties = partiesList,
       accountLedgers = accountLedgersList,
+      bankAccounts = bankAccountsList,
       dateFormat = dateFormat,
       currency = currency,
       isSaving = isSaving,
-      onSave = { ex, vType, dateIso, pId, pName, lId, lName, refNo, totalPaise, paidPaise, pMode, dueIso, remOn, narr ->
+      onSave = { ex, vType, dateIso, pId, pName, lId, lName, refNo, totalPaise, paidPaise, pMode, bankAccountId, bankAccountName, dueIso, remDateIso, remOn, narr ->
         viewModel.saveVoucher(
           context = context,
           existingVoucher = ex,
@@ -942,7 +1138,10 @@ fun MainAppScaffold(
           totalAmountPaise = totalPaise,
           initialPaidPaise = paidPaise,
           initialPaymentMode = pMode,
+          bankAccountId = bankAccountId,
+          bankAccountName = bankAccountName,
           dueDateIso = dueIso,
+          reminderDateIso = remDateIso,
           reminderEnabled = remOn,
           narration = narr,
         ) { res ->
@@ -966,13 +1165,25 @@ fun MainAppScaffold(
     SettlementDialog(
       settlementType = activeSettlementType,
       partySummaries = partySummaries,
+      bankAccounts = bankAccountsList,
       initialPartyId = settlementInitialPartyId,
       initialVoucherRow = settlementInitialVoucherRow,
       dateFormat = dateFormat,
       currency = currency,
       isSaving = isSaving,
-      onSave = { sType, partyId, partyName, vRow, amtPaise, pMode, dateIso, narr ->
-        viewModel.recordSettlement(sType, partyId, partyName, vRow, amtPaise, pMode, dateIso, narr) { res ->
+      onSave = { sType, partyId, partyName, vRow, amtPaise, pMode, bankAccountId, bankAccountName, dateIso, narr ->
+        viewModel.recordSettlement(
+          settlementType = sType,
+          partyId = partyId,
+          partyName = partyName,
+          voucherRow = vRow,
+          amountPaise = amtPaise,
+          paymentMode = pMode,
+          bankAccountId = bankAccountId,
+          bankAccountName = bankAccountName,
+          dateIso = dateIso,
+          narration = narr,
+        ) { res ->
           res.onSuccess {
             showSettlementDialog = false
             settlementInitialPartyId = null
@@ -999,11 +1210,12 @@ private fun MoreMenuScreen(
   val semantic = LocalCashBookColors.current
   val itemsList =
     listOf(
-      Triple(AppDestination.REPORTS, "Reports & 14 Excel/PDF Exports", "Debtors, Creditors, Sales, Purchases, Expenses, Ageing & Audit"),
+      Triple(AppDestination.BANK_BOOK, "Bank Book & Contra Transfers", "Bank accounts, Deposits, Withdrawals & Cash/Bank transfers"),
+      Triple(AppDestination.REPORTS, "Reports & 16 Excel/PDF Exports", "Bank Book, Debtors, Creditors, Sales, Purchases, Expenses & Audit"),
       Triple(AppDestination.REMINDERS, "Payment Reminders & Alerts", if (urgentReminderCount > 0) "$urgentReminderCount urgent alert(s) pending" else "Schedule receivable/payable alerts"),
       Triple(AppDestination.LEDGERS, "Cash Book Ledgers", "Manage individual Cash Book ledger accounts"),
-      Triple(AppDestination.BUSINESSES, "Manage Businesses ($businessCount)", "Switch, add, or edit isolated business profiles"),
-      Triple(AppDestination.SETTINGS, "Settings & Backup", "Currency, Date Format, JSON Export/Restore & Sign Out"),
+      Triple(AppDestination.BUSINESSES, "Manage Businesses ($businessCount)", "Switch, add, default, or edit isolated business profiles"),
+      Triple(AppDestination.SETTINGS, "Settings, PIN & JSON Backup", "Currency, Date Format, Optional PIN Lock & Local Backup"),
     )
 
   LazyColumn(

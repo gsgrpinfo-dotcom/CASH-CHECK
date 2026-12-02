@@ -126,17 +126,22 @@ object XlsxGenerator {
     val biz = report.business
 
     rows += listOf(CellValue.Text("${biz.name} — Cash Book Statement", style = 1))
-    val addressLine = listOfNotNull(biz.address?.takeIf { it.isNotBlank() }, biz.mobile?.takeIf { it.isNotBlank() }).joinToString(" | ")
+    val addressLine = listOfNotNull(
+      biz.address?.takeIf { it.isNotBlank() },
+      biz.mobile?.takeIf { it.isNotBlank() },
+      biz.gstin?.takeIf { it.isNotBlank() }?.let { "GSTIN: $it" },
+    ).joinToString(" | ")
     if (addressLine.isNotBlank()) {
       rows += listOf(CellValue.Text(addressLine, style = 2))
     }
-    rows += listOf(CellValue.Text("Period: ${report.periodLabel}   |   Financial Year: ${biz.financialYear}", style = 2))
+    val genDate = AccountingFormatters.formatIsoDate(AccountingFormatters.todayIso(), dateFormat)
+    rows += listOf(CellValue.Text("Period: ${report.periodLabel}   |   FY: ${biz.financialYear}   |   Report Date: $genDate", style = 2))
     rows.add(emptyList())
 
     rows += listOf(
       CellValue.Text("Opening Balance", style = 3),
-      CellValue.Text("Total Cash In", style = 3),
-      CellValue.Text("Total Cash Out", style = 3),
+      CellValue.Text("Total Cash In (Debit)", style = 3),
+      CellValue.Text("Total Cash Out (Credit)", style = 3),
       CellValue.Text("Closing Balance", style = 3),
     )
     rows += listOf(
@@ -150,6 +155,7 @@ object XlsxGenerator {
     rows += listOf(
       CellValue.Text("Date", style = 3),
       CellValue.Text("Mode", style = 3),
+      CellValue.Text("Ref No.", style = 3),
       CellValue.Text("Ledger Name", style = 3),
       CellValue.Text("Narration", style = 3),
       CellValue.Text("Cash In (${currency.symbol})", style = 3),
@@ -159,10 +165,14 @@ object XlsxGenerator {
 
     for (row in report.rowsChronological) {
       val txn = row.transaction
-      val isCashIn = txn.transactionType == TransactionType.CASH_IN
+      val isCashIn =
+        txn.resolvedTransferType == com.example.model.BankTransferType.BANK_TO_CASH ||
+          (txn.resolvedTransferType != com.example.model.BankTransferType.CASH_TO_BANK &&
+            txn.transactionType == TransactionType.CASH_IN)
       rows += listOf(
         CellValue.Text(AccountingFormatters.formatIsoDate(txn.dateIso, dateFormat), style = 0),
         CellValue.Text(txn.resolvedPaymentMode.label, style = 0),
+        CellValue.Text(txn.referenceNumber.orEmpty(), style = 0),
         CellValue.Text(txn.ledgerName, style = 0),
         CellValue.Text(txn.narration.orEmpty(), style = 0),
         if (isCashIn) CellValue.Number(AccountingFormatters.paiseToDouble(txn.amountPaise), style = 6) else CellValue.Text("", style = 0),
@@ -175,13 +185,14 @@ object XlsxGenerator {
       CellValue.Text("TOTAL", style = 2),
       CellValue.Text("", style = 2),
       CellValue.Text("", style = 2),
+      CellValue.Text("", style = 2),
       CellValue.Text("${report.rowsChronological.size} entries", style = 2),
       CellValue.Number(AccountingFormatters.paiseToDouble(report.periodCashInPaise), style = 6),
       CellValue.Number(AccountingFormatters.paiseToDouble(report.periodCashOutPaise), style = 7),
       CellValue.Number(AccountingFormatters.paiseToDouble(report.periodClosingBalancePaise), style = 5),
     )
 
-    val colWidths = listOf(14, 10, 24, 34, 16, 16, 20)
+    val colWidths = listOf(14, 10, 14, 24, 34, 16, 16, 20)
     writeWorkbook(
       sheetName = "Cash Book",
       rows = rows,
@@ -199,8 +210,9 @@ object XlsxGenerator {
     outputStream: OutputStream,
   ) {
     val rows = mutableListOf<List<CellValue>>()
+    val genDate = AccountingFormatters.formatIsoDate(AccountingFormatters.todayIso(), dateFormat)
     rows += listOf(CellValue.Text("${summary.businessName} — Ledger Statement", style = 1))
-    rows += listOf(CellValue.Text("Ledger: ${summary.ledger.name}   |   Period: $periodLabel", style = 2))
+    rows += listOf(CellValue.Text("Ledger: ${summary.ledger.name} (${summary.ledger.resolvedCategory.label})   |   Period: $periodLabel   |   Report Date: $genDate", style = 2))
     if (!summary.ledger.notes.isNullOrBlank()) {
       rows += listOf(CellValue.Text("Notes: ${summary.ledger.notes}", style = 2))
     }
@@ -208,8 +220,8 @@ object XlsxGenerator {
 
     rows += listOf(
       CellValue.Text("Opening Balance", style = 3),
-      CellValue.Text("Total Cash In", style = 3),
-      CellValue.Text("Total Cash Out", style = 3),
+      CellValue.Text("Total Cash In (Cr)", style = 3),
+      CellValue.Text("Total Cash Out (Dr)", style = 3),
       CellValue.Text("Closing Balance", style = 3),
     )
     rows += listOf(
@@ -222,6 +234,7 @@ object XlsxGenerator {
 
     rows += listOf(
       CellValue.Text("Date", style = 3),
+      CellValue.Text("Ref No.", style = 3),
       CellValue.Text("Narration", style = 3),
       CellValue.Text("Cash In (${currency.symbol})", style = 3),
       CellValue.Text("Cash Out (${currency.symbol})", style = 3),
@@ -233,6 +246,7 @@ object XlsxGenerator {
       val isCashIn = txn.transactionType == TransactionType.CASH_IN
       rows += listOf(
         CellValue.Text(AccountingFormatters.formatIsoDate(txn.dateIso, dateFormat), style = 0),
+        CellValue.Text(txn.referenceNumber.orEmpty(), style = 0),
         CellValue.Text(txn.narration.orEmpty(), style = 0),
         if (isCashIn) CellValue.Number(AccountingFormatters.paiseToDouble(txn.amountPaise), style = 6) else CellValue.Text("", style = 0),
         if (!isCashIn) CellValue.Number(AccountingFormatters.paiseToDouble(txn.amountPaise), style = 7) else CellValue.Text("", style = 0),
@@ -242,13 +256,14 @@ object XlsxGenerator {
 
     rows += listOf(
       CellValue.Text("TOTAL", style = 2),
+      CellValue.Text("", style = 2),
       CellValue.Text("${summary.rowsChronological.size} entries", style = 2),
       CellValue.Number(AccountingFormatters.paiseToDouble(summary.totalCashInPaise), style = 6),
       CellValue.Number(AccountingFormatters.paiseToDouble(summary.totalCashOutPaise), style = 7),
       CellValue.Number(AccountingFormatters.paiseToDouble(summary.closingBalancePaise), style = 5),
     )
 
-    val colWidths = listOf(14, 38, 16, 16, 20)
+    val colWidths = listOf(14, 14, 34, 16, 16, 20)
     writeWorkbook(
       sheetName = "Ledger Statement",
       rows = rows,

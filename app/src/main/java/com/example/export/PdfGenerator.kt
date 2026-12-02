@@ -240,9 +240,11 @@ object PdfGenerator {
       val contact = listOfNotNull(
         biz.address?.takeIf { it.isNotBlank() },
         biz.mobile?.takeIf { it.isNotBlank() },
+        biz.gstin?.takeIf { it.isNotBlank() }?.let { "GSTIN: $it" },
       ).joinToString("  •  ")
       if (contact.isNotBlank()) add(contact)
-      add("Period: ${report.periodLabel}   |   Financial Year: ${biz.financialYear}")
+      val genDate = AccountingFormatters.formatIsoDate(AccountingFormatters.todayIso(), dateFormat)
+      add("Period: ${report.periodLabel}   |   FY: ${biz.financialYear}   |   Generated: $genDate")
     }
 
     writePaginatedPdf(
@@ -267,9 +269,10 @@ object PdfGenerator {
     currency: CurrencyOption,
     outputStream: OutputStream,
   ) {
+    val genDate = AccountingFormatters.formatIsoDate(AccountingFormatters.todayIso(), dateFormat)
     val metaLines = buildList {
-      add("Ledger Account: ${summary.ledger.name}")
-      add("Period: $periodLabel")
+      add("Ledger Account: ${summary.ledger.name} (${summary.ledger.resolvedCategory.label})")
+      add("Period: $periodLabel   |   Generated: $genDate")
       summary.ledger.notes?.takeIf { it.isNotBlank() }?.let { add("Notes: $it") }
     }
 
@@ -513,14 +516,21 @@ object PdfGenerator {
     val baseline = top + rowHeight - 6f
     val txn = entry.transaction
     val dateStr = AccountingFormatters.formatIsoDate(txn.dateIso, dateFormat)
-    val isCashIn = txn.transactionType == TransactionType.CASH_IN
+    val isCashIn =
+      txn.resolvedTransferType == com.example.model.BankTransferType.BANK_TO_CASH ||
+        (txn.resolvedTransferType != com.example.model.BankTransferType.CASH_TO_BANK &&
+          txn.transactionType == TransactionType.CASH_IN)
     val amountStr = AccountingFormatters.formatCurrency(txn.amountPaise, currency)
     val balanceStr = AccountingFormatters.formatCurrency(entry.runningBalancePaise, currency)
+    val narrWithRef = buildString {
+      txn.referenceNumber?.takeIf { it.isNotBlank() }?.let { append("[$it] ") }
+      append(txn.narration.orEmpty())
+    }.ifBlank { "—" }
 
     canvas.drawText(dateStr, MARGIN + 6f, baseline, rowTextPaint)
     if (includeLedgerColumn) {
       canvas.drawText(truncateText(txn.ledgerName, rowTextPaint, 92f), MARGIN + 68f, baseline, rowTextPaint)
-      canvas.drawText(truncateText(txn.narration.orEmpty().ifBlank { "—" }, rowTextPaint, 128f), MARGIN + 166f, baseline, rowTextPaint)
+      canvas.drawText(truncateText(narrWithRef, rowTextPaint, 128f), MARGIN + 166f, baseline, rowTextPaint)
       if (isCashIn) {
         canvas.drawText(amountStr, MARGIN + 365f, baseline, cashInPaint)
       } else {
@@ -528,7 +538,7 @@ object PdfGenerator {
       }
       canvas.drawText(balanceStr, PAGE_WIDTH - MARGIN - 6f, baseline, balancePaint)
     } else {
-      canvas.drawText(truncateText(txn.narration.orEmpty().ifBlank { "—" }, rowTextPaint, 200f), MARGIN + 76f, baseline, rowTextPaint)
+      canvas.drawText(truncateText(narrWithRef, rowTextPaint, 200f), MARGIN + 76f, baseline, rowTextPaint)
       if (isCashIn) {
         canvas.drawText(amountStr, MARGIN + 355f, baseline, cashInPaint)
       } else {

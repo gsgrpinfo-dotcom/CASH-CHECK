@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -32,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +66,7 @@ import com.example.model.CurrencyOption
 import com.example.model.DateFilterPreset
 import com.example.model.DateFormatOption
 import com.example.model.Ledger
+import com.example.model.LedgerCategory
 import com.example.model.LedgerSummary
 import com.example.model.TransactionType
 import com.example.ui.components.ConfirmationDialog
@@ -84,8 +90,8 @@ fun LedgersScreen(
   onLedgerSearchChange: (String) -> Unit,
   onSelectDatePreset: (DateFilterPreset) -> Unit,
   onCustomDateRange: (String?, String?) -> Unit,
-  onCreateLedger: (name: String, openingPaise: Long, notes: String?) -> Unit,
-  onUpdateLedger: (ledgerId: String, name: String, openingPaise: Long, notes: String?) -> Unit,
+  onCreateLedger: (name: String, category: LedgerCategory, openingPaise: Long, notes: String?) -> Unit,
+  onUpdateLedger: (ledgerId: String, name: String, category: LedgerCategory, openingPaise: Long, notes: String?) -> Unit,
   onDeleteLedger: (Ledger) -> Unit,
   onExportLedgerPdf: (String) -> Unit,
   onExportLedgerExcel: (String) -> Unit,
@@ -99,14 +105,21 @@ fun LedgersScreen(
   }
 
   var listSearch by remember { mutableStateOf("") }
+  var selectedCategoryFilter by remember { mutableStateOf<LedgerCategory?>(null) }
   var showCreateDialog by remember { mutableStateOf(false) }
   var editingLedger by remember { mutableStateOf<Ledger?>(null) }
   var deletingLedger by remember { mutableStateOf<Ledger?>(null) }
   var mobileShowingDetail by remember { mutableStateOf(false) }
 
+  BackHandler(enabled = mobileShowingDetail) {
+    mobileShowingDetail = false
+  }
+
   val filteredSummaries =
-    ledgerSummaries.filter {
-      listSearch.isBlank() || it.ledger.name.contains(listSearch.trim(), ignoreCase = true)
+    ledgerSummaries.filter { summary ->
+      val matchSearch = listSearch.isBlank() || summary.ledger.name.contains(listSearch.trim(), ignoreCase = true)
+      val matchCat = selectedCategoryFilter == null || summary.ledger.resolvedCategory == selectedCategoryFilter
+      matchSearch && matchCat
     }
 
   BoxWithConstraints(modifier = Modifier.fillMaxSize().testTag("ledgers_screen")) {
@@ -119,8 +132,10 @@ fun LedgersScreen(
           summaries = filteredSummaries,
           selectedLedgerId = selectedLedgerSummary?.ledger?.id,
           searchQuery = listSearch,
+          selectedCategoryFilter = selectedCategoryFilter,
           currency = currency,
           onSearchChange = { listSearch = it },
+          onCategoryFilterChange = { selectedCategoryFilter = it },
           onAddLedgerClick = { showCreateDialog = true },
           onSelectLedger = { onSelectLedger(it) },
           modifier = Modifier.weight(0.4f).fillMaxSize(),
@@ -170,8 +185,10 @@ fun LedgersScreen(
         summaries = filteredSummaries,
         selectedLedgerId = selectedLedgerSummary?.ledger?.id,
         searchQuery = listSearch,
+        selectedCategoryFilter = selectedCategoryFilter,
         currency = currency,
         onSearchChange = { listSearch = it },
+        onCategoryFilterChange = { selectedCategoryFilter = it },
         onAddLedgerClick = { showCreateDialog = true },
         onSelectLedger = { id ->
           onSelectLedger(id)
@@ -187,8 +204,8 @@ fun LedgersScreen(
       initialLedger = null,
       currency = currency,
       isSaving = isSaving,
-      onSave = { name, opening, notes ->
-        onCreateLedger(name, opening, notes)
+      onSave = { name, category, opening, notes ->
+        onCreateLedger(name, category, opening, notes)
         showCreateDialog = false
       },
       onDismiss = { showCreateDialog = false },
@@ -200,8 +217,8 @@ fun LedgersScreen(
       initialLedger = ledger,
       currency = currency,
       isSaving = isSaving,
-      onSave = { name, opening, notes ->
-        onUpdateLedger(ledger.id, name, opening, notes)
+      onSave = { name, category, opening, notes ->
+        onUpdateLedger(ledger.id, name, category, opening, notes)
         editingLedger = null
       },
       onDismiss = { editingLedger = null },
@@ -211,7 +228,7 @@ fun LedgersScreen(
   deletingLedger?.let { ledger ->
     ConfirmationDialog(
       title = "Delete Ledger?",
-      message = "Remove ledger \"${ledger.name}\"? Existing transactions referencing it will remain in the Cash Book.",
+      message = "Remove ledger \"${ledger.name}\"? Ledgers linked to existing transactions cannot be deleted until those transactions are moved or removed.",
       confirmLabel = "Delete",
       onConfirm = {
         onDeleteLedger(ledger)
@@ -229,8 +246,10 @@ private fun LedgerListPane(
   summaries: List<LedgerSummary>,
   selectedLedgerId: String?,
   searchQuery: String,
+  selectedCategoryFilter: LedgerCategory?,
   currency: CurrencyOption,
   onSearchChange: (String) -> Unit,
+  onCategoryFilterChange: (LedgerCategory?) -> Unit,
   onAddLedgerClick: () -> Unit,
   onSelectLedger: (String) -> Unit,
   modifier: Modifier = Modifier,
@@ -269,6 +288,26 @@ private fun LedgerListPane(
           Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(6.dp))
           Text("New")
+        }
+      }
+    }
+
+    item {
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        FilterChip(
+          selected = selectedCategoryFilter == null,
+          onClick = { onCategoryFilterChange(null) },
+          label = { Text("All") },
+        )
+        LedgerCategory.entries.forEach { cat ->
+          FilterChip(
+            selected = selectedCategoryFilter == cat,
+            onClick = { onCategoryFilterChange(if (selectedCategoryFilter == cat) null else cat) },
+            label = { Text(cat.label) },
+          )
         }
       }
     }
@@ -328,15 +367,31 @@ private fun LedgerListPane(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-              Text(
-                text = item.ledger.name,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = item.ledger.name,
+                  style = MaterialTheme.typography.titleSmall,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false),
+                )
+                Surface(
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                  shape = MaterialTheme.shapes.extraSmall,
+                ) {
+                  Text(
+                    text = item.ledger.resolvedCategory.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                  )
+                }
+              }
               Text(
                 text =
-                  "${item.transactionCount} entries  •  In ${AccountingFormatters.formatCurrency(item.totalCashInPaise, currency)}  •  Out ${AccountingFormatters.formatCurrency(item.totalCashOutPaise, currency)}",
+                  "${item.transactionCount} entries  •  Cr ${AccountingFormatters.formatCurrency(item.totalCashInPaise, currency)}  •  Dr ${AccountingFormatters.formatCurrency(item.totalCashOutPaise, currency)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -417,7 +472,7 @@ private fun LedgerStatementPane(
               style = MaterialTheme.typography.titleLarge,
             )
             Text(
-              text = summary.businessName,
+              text = "${summary.businessName} • ${summary.ledger.resolvedCategory.label}",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -445,8 +500,8 @@ private fun LedgerStatementPane(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             LedgerStat("Opening", AccountingFormatters.formatCurrency(summary.periodOpeningBalancePaise, currency), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
-            LedgerStat("Cash In", AccountingFormatters.formatCurrency(summary.totalCashInPaise, currency), semantic.cashIn, Modifier.weight(1f))
-            LedgerStat("Cash Out", AccountingFormatters.formatCurrency(summary.totalCashOutPaise, currency), semantic.cashOut, Modifier.weight(1f))
+            LedgerStat("Credit (In)", AccountingFormatters.formatCurrency(summary.totalCashInPaise, currency), semantic.cashIn, Modifier.weight(1f))
+            LedgerStat("Debit (Out)", AccountingFormatters.formatCurrency(summary.totalCashOutPaise, currency), semantic.cashOut, Modifier.weight(1f))
             LedgerStat("Closing", AccountingFormatters.formatCurrency(summary.closingBalancePaise, currency), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
           }
           Row(
@@ -581,10 +636,11 @@ private fun LedgerFormDialog(
   initialLedger: Ledger?,
   currency: CurrencyOption,
   isSaving: Boolean,
-  onSave: (name: String, openingBalancePaise: Long, notes: String?) -> Unit,
+  onSave: (name: String, category: LedgerCategory, openingBalancePaise: Long, notes: String?) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var name by remember(initialLedger) { mutableStateOf(initialLedger?.name ?: "") }
+  var category by remember(initialLedger) { mutableStateOf(initialLedger?.resolvedCategory ?: LedgerCategory.OTHER) }
   var openingText by remember(initialLedger) {
     mutableStateOf(
       if (initialLedger != null) AccountingFormatters.formatPlainDecimal(initialLedger.openingBalancePaise)
@@ -598,7 +654,10 @@ private fun LedgerFormDialog(
     onDismissRequest = { if (!isSaving) onDismiss() },
     title = { Text(if (initialLedger == null) "Create Ledger" else "Edit Ledger") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
         OutlinedTextField(
           value = name,
           onValueChange = {
@@ -611,6 +670,19 @@ private fun LedgerFormDialog(
           keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
           modifier = Modifier.fillMaxWidth().testTag("ledger_name_dialog_input"),
         )
+        Text("Category", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          LedgerCategory.entries.forEach { cat ->
+            FilterChip(
+              selected = category == cat,
+              onClick = { category = cat },
+              label = { Text(cat.label) },
+            )
+          }
+        }
         OutlinedTextField(
           value = openingText,
           onValueChange = {
@@ -648,7 +720,7 @@ private fun LedgerFormDialog(
             error = "Enter a valid opening balance."
             return@Button
           }
-          onSave(trimmed, opening, notes.trim().takeIf { it.isNotEmpty() })
+          onSave(trimmed, category, opening, notes.trim().takeIf { it.isNotEmpty() })
         },
         enabled = !isSaving,
         modifier = Modifier.testTag("save_ledger_dialog_button"),

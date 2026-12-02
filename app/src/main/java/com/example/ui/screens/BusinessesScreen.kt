@@ -57,9 +57,11 @@ import com.example.ui.theme.TabularMonoFontFamily
 fun BusinessesScreen(
   businesses: List<Business>,
   activeBusinessId: String?,
+  defaultBusinessId: String? = null,
   dateFormat: DateFormatOption,
   currency: CurrencyOption,
   onSelectBusiness: (String) -> Unit,
+  onSetDefaultBusiness: (String) -> Unit = {},
   onAddBusinessClick: () -> Unit,
   onEditBusinessClick: (Business) -> Unit,
   onEditOpeningBalanceClick: (Business) -> Unit,
@@ -69,11 +71,14 @@ fun BusinessesScreen(
   var searchQuery by remember { mutableStateOf("") }
   var deletingBusiness by remember { mutableStateOf<Business?>(null) }
 
+  val trimmedSearch = searchQuery.trim()
   val filtered =
     businesses.filter {
-      searchQuery.isBlank() ||
-        it.name.contains(searchQuery.trim(), ignoreCase = true) ||
-        (it.address?.contains(searchQuery.trim(), ignoreCase = true) == true)
+      trimmedSearch.isBlank() ||
+        it.name.contains(trimmedSearch, ignoreCase = true) ||
+        (it.ownerName?.contains(trimmedSearch, ignoreCase = true) == true) ||
+        (it.gstin?.contains(trimmedSearch, ignoreCase = true) == true) ||
+        (it.address?.contains(trimmedSearch, ignoreCase = true) == true)
     }
 
   LazyColumn(
@@ -111,7 +116,7 @@ fun BusinessesScreen(
         OutlinedTextField(
           value = searchQuery,
           onValueChange = { searchQuery = it },
-          placeholder = { Text("Search businesses by name or address...") },
+          placeholder = { Text("Search by name, owner, GSTIN or address...") },
           leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
           trailingIcon = {
             if (searchQuery.isNotEmpty()) {
@@ -142,6 +147,7 @@ fun BusinessesScreen(
     } else {
       items(filtered, key = { it.id }) { biz ->
         val isActive = biz.id == activeBusinessId
+        val isDefault = biz.id == defaultBusinessId
         Card(
           modifier = Modifier.fillMaxWidth(),
           shape = MaterialTheme.shapes.large,
@@ -166,7 +172,7 @@ fun BusinessesScreen(
               Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                   verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                   Text(
                     text = biz.name,
@@ -186,12 +192,32 @@ fun BusinessesScreen(
                       )
                     }
                   }
+                  if (isDefault) {
+                    Surface(
+                      color = semantic.cashInContainer,
+                      shape = MaterialTheme.shapes.extraSmall,
+                    ) {
+                      Text(
+                        text = "DEFAULT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantic.onCashInContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                      )
+                    }
+                  }
                 }
                 Text(
                   text = "Financial Year: ${biz.financialYear}",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!biz.ownerName.isNullOrBlank()) {
+                  Text(
+                    text = "Owner: ${biz.ownerName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
                 if (!biz.address.isNullOrBlank()) {
                   Text(
                     text = biz.address,
@@ -199,18 +225,29 @@ fun BusinessesScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
-                if (!biz.mobile.isNullOrBlank()) {
+                val contactMeta = listOfNotNull(
+                  biz.mobile?.takeIf { it.isNotBlank() }?.let { "Mob: $it" },
+                  biz.email?.takeIf { it.isNotBlank() },
+                ).joinToString(" • ")
+                if (contactMeta.isNotBlank()) {
                   Text(
-                    text = "Mobile: ${biz.mobile}",
+                    text = contactMeta,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                if (!biz.gstin.isNullOrBlank()) {
+                  Text(
+                    text = "GSTIN: ${biz.gstin}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
                   )
                 }
               }
 
               Column(horizontalAlignment = Alignment.End) {
                 Text(
-                  text = "Opening Bal.",
+                  text = "Opening Cash",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -218,6 +255,13 @@ fun BusinessesScreen(
                   text = AccountingFormatters.formatCurrency(biz.openingBalancePaise, currency),
                   style = MaterialTheme.typography.titleSmall.copy(fontFamily = TabularMonoFontFamily, fontWeight = FontWeight.Bold),
                 )
+                if (biz.openingBankBalancePaise != 0L) {
+                  Text(
+                    text = "Bank: ${AccountingFormatters.formatCurrency(biz.openingBankBalancePaise, currency)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = TabularMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
                 Text(
                   text = AccountingFormatters.formatIsoDate(biz.openingBalanceDate, dateFormat),
                   style = MaterialTheme.typography.labelSmall,
@@ -233,23 +277,30 @@ fun BusinessesScreen(
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              if (!isActive) {
-                Button(
-                  onClick = { onSelectBusiness(biz.id) },
-                  modifier = Modifier.height(40.dp),
-                ) {
-                  Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("Switch")
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!isActive) {
+                  Button(
+                    onClick = { onSelectBusiness(biz.id) },
+                    modifier = Modifier.height(40.dp),
+                  ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Switch")
+                  }
+                } else {
+                  OutlinedButton(
+                    onClick = { onEditOpeningBalanceClick(biz) },
+                    modifier = Modifier.height(40.dp),
+                  ) {
+                    Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Opening Bal.")
+                  }
                 }
-              } else {
-                OutlinedButton(
-                  onClick = { onEditOpeningBalanceClick(biz) },
-                  modifier = Modifier.height(40.dp),
-                ) {
-                  Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(modifier = Modifier.width(6.dp))
-                  Text("Opening Bal.")
+                if (!isDefault) {
+                  TextButton(onClick = { onSetDefaultBusiness(biz.id) }) {
+                    Text("Set Default")
+                  }
                 }
               }
 

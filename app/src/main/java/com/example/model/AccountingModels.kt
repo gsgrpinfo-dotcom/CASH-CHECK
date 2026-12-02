@@ -1,11 +1,5 @@
 package com.example.model
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-
 enum class TransactionType(val wireValue: String, val label: String) {
   CASH_IN("CASH_IN", "Cash In"),
   CASH_OUT("CASH_OUT", "Cash Out");
@@ -26,8 +20,39 @@ enum class PaymentMode(val wireValue: String, val label: String) {
   }
 }
 
+enum class BankTransferType(val wireValue: String, val label: String) {
+  NONE("NONE", "Regular"),
+  BANK_DEPOSIT("BANK_DEPOSIT", "Bank Deposit"),
+  BANK_WITHDRAWAL("BANK_WITHDRAWAL", "Bank Withdrawal"),
+  BANK_TO_BANK("BANK_TO_BANK", "Bank-to-Bank Transfer"),
+  CASH_TO_BANK("CASH_TO_BANK", "Cash to Bank (Contra)"),
+  BANK_TO_CASH("BANK_TO_CASH", "Bank to Cash (Contra)");
+
+  companion object {
+    fun fromWire(raw: String?): BankTransferType =
+      entries.firstOrNull { it.wireValue == raw } ?: NONE
+  }
+}
+
+enum class LedgerCategory(val wireValue: String, val label: String) {
+  SUNDRY_DEBTORS("SUNDRY_DEBTORS", "Sundry Debtors"),
+  SUNDRY_CREDITORS("SUNDRY_CREDITORS", "Sundry Creditors"),
+  SALES("SALES", "Sales"),
+  PURCHASES("PURCHASES", "Purchases"),
+  EXPENSES("EXPENSES", "Expenses"),
+  CASH("CASH", "Cash"),
+  BANK("BANK", "Bank"),
+  OTHER("OTHER", "Other");
+
+  companion object {
+    fun fromWire(raw: String?): LedgerCategory =
+      entries.firstOrNull { it.wireValue == raw } ?: OTHER
+  }
+}
+
 enum class SourceModule(val wireValue: String, val label: String) {
   MANUAL("MANUAL", "Cash Book"),
+  BANK("BANK", "Bank Book"),
   SALE("SALE", "Sales"),
   PURCHASE("PURCHASE", "Purchases"),
   EXPENSE("EXPENSE", "Expenses"),
@@ -221,17 +246,15 @@ enum class TypeFilter(val label: String) {
   CASH_OUT("Cash Out"),
 }
 
-@Keep
-@IgnoreExtraProperties
 data class UserSettings(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "local_settings",
   val dateFormat: String = DateFormatOption.DD_MM_YYYY.wireValue,
   val currencyCode: String = CurrencyOption.INR.code,
   val currencySymbol: String = CurrencyOption.INR.symbol,
   val defaultBusinessId: String? = null,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val pinEnabled: Boolean = false,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val dateFormatOption: DateFormatOption
     get() = DateFormatOption.fromWire(dateFormat)
@@ -240,41 +263,52 @@ data class UserSettings(
     get() = CurrencyOption.fromCode(currencyCode)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Business(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val name: String = "",
+  val ownerName: String? = null,
   val address: String? = null,
   val mobile: String? = null,
+  val email: String? = null,
+  val gstin: String? = null,
   val openingBalancePaise: Long = 0L,
   val openingBankBalancePaise: Long = 0L,
   val openingBalanceDate: String = "",
   val financialYear: String = "",
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 )
 
-@Keep
-@IgnoreExtraProperties
+data class BankAccount(
+  val id: String = "",
+  val businessId: String = "",
+  val accountName: String = "",
+  val bankName: String = "",
+  val accountNumber: String? = null,
+  val openingBalancePaise: Long = 0L,
+  val notes: String? = null,
+  val isDefault: Boolean = false,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
+)
+
 data class Ledger(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val name: String = "",
   val nameLower: String = "",
+  val category: String = LedgerCategory.OTHER.wireValue,
   val openingBalancePaise: Long = 0L,
   val notes: String? = null,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
+) {
+  val resolvedCategory: LedgerCategory
+    get() = LedgerCategory.fromWire(category)
+}
 
-@Keep
-@IgnoreExtraProperties
 data class CashTransaction(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val ledgerId: String = "",
   val ledgerName: String = "",
@@ -282,12 +316,18 @@ data class CashTransaction(
   val paymentMode: String = PaymentMode.CASH.wireValue,
   val sourceModule: String = SourceModule.MANUAL.wireValue,
   val sourceDocId: String? = null,
+  val referenceNumber: String? = null,
+  val bankAccountId: String? = null,
+  val bankAccountName: String? = null,
+  val toBankAccountId: String? = null,
+  val toBankAccountName: String? = null,
+  val transferType: String = BankTransferType.NONE.wireValue,
   val amountPaise: Long = 0L,
   val dateIso: String = "",
   val narration: String? = null,
   val sequenceOrder: Long = 0L,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val transactionType: TransactionType
     get() = TransactionType.fromWire(type)
@@ -297,13 +337,13 @@ data class CashTransaction(
 
   val resolvedSourceModule: SourceModule
     get() = SourceModule.fromWire(sourceModule)
+
+  val resolvedTransferType: BankTransferType
+    get() = BankTransferType.fromWire(transferType)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Party(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val partyType: String = PartyType.DEBTOR.wireValue,
   val name: String = "",
@@ -312,34 +352,28 @@ data class Party(
   val address: String? = null,
   val openingBalancePaise: Long = 0L,
   val notes: String? = null,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val resolvedPartyType: PartyType
     get() = PartyType.fromWire(partyType)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AccountLedger(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val group: String = AccountLedgerGroup.SALES.wireValue,
   val name: String = "",
   val nameLower: String = "",
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val resolvedGroup: AccountLedgerGroup
     get() = AccountLedgerGroup.fromWire(group)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class AccountingVoucher(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val voucherType: String = VoucherType.SALE.wireValue,
   val dateIso: String = "",
@@ -351,14 +385,16 @@ data class AccountingVoucher(
   val totalAmountPaise: Long = 0L,
   val initialPaidPaise: Long = 0L,
   val initialPaymentMode: String = PaymentMode.CASH.wireValue,
+  val bankAccountId: String? = null,
   val dueDateIso: String? = null,
+  val reminderDateIso: String? = null,
   val reminderEnabled: Boolean = false,
   val narration: String? = null,
   val linkedCashTxnId: String? = null,
   val linkedReminderId: String? = null,
   val sequenceOrder: Long = 0L,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val resolvedVoucherType: VoucherType
     get() = VoucherType.fromWire(voucherType)
@@ -367,11 +403,8 @@ data class AccountingVoucher(
     get() = PaymentMode.fromWire(initialPaymentMode)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class Settlement(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val settlementType: String = SettlementType.RECEIPT.wireValue,
   val partyId: String = "",
@@ -380,12 +413,13 @@ data class Settlement(
   val voucherRefNo: String? = null,
   val amountPaise: Long = 0L,
   val paymentMode: String = PaymentMode.CASH.wireValue,
+  val bankAccountId: String? = null,
   val dateIso: String = "",
   val narration: String? = null,
   val linkedCashTxnId: String = "",
   val sequenceOrder: Long = 0L,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val resolvedType: SettlementType
     get() = SettlementType.fromWire(settlementType)
@@ -394,11 +428,8 @@ data class Settlement(
     get() = PaymentMode.fromWire(paymentMode)
 }
 
-@Keep
-@IgnoreExtraProperties
 data class JournalEntry(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val sourceModule: String = SourceModule.MANUAL.wireValue,
   val sourceDocId: String = "",
@@ -408,15 +439,12 @@ data class JournalEntry(
   val summary: String = "",
   val linesText: String = "",
   val sequenceOrder: Long = 0L,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 )
 
-@Keep
-@IgnoreExtraProperties
 data class PaymentReminder(
-  @DocumentId val id: String = "",
-  val userId: String = "",
+  val id: String = "",
   val businessId: String = "",
   val category: String = ReminderCategory.RECEIVABLE.wireValue,
   val title: String = "",
@@ -429,8 +457,8 @@ data class PaymentReminder(
   val notes: String? = null,
   val status: String = ReminderStatus.PENDING.wireValue,
   val linkedVoucherId: String? = null,
-  @ServerTimestamp val createdAt: Timestamp? = null,
-  @ServerTimestamp val updatedAt: Timestamp? = null,
+  val createdAtMillis: Long = 0L,
+  val updatedAtMillis: Long = 0L,
 ) {
   val resolvedCategory: ReminderCategory
     get() = ReminderCategory.fromWire(category)
@@ -484,6 +512,38 @@ data class CashBookReport(
   val periodClosingBalancePaise: Long,
   val rowsDescending: List<TransactionWithBalance>,
   val rowsChronological: List<TransactionWithBalance>,
+)
+
+data class BankAccountSummary(
+  val account: BankAccount,
+  val totalDepositPaise: Long,
+  val totalWithdrawalPaise: Long,
+  val closingBalancePaise: Long,
+  val transactionCount: Int,
+)
+
+data class BankBookEntry(
+  val transaction: CashTransaction,
+  val directionLabel: String,
+  val accountLabel: String,
+  val depositPaise: Long,
+  val withdrawalPaise: Long,
+  val runningBalancePaise: Long,
+)
+
+data class BankBookReport(
+  val business: Business,
+  val selectedAccount: BankAccount?,
+  val periodLabel: String,
+  val startDateIso: String?,
+  val endDateIso: String?,
+  val periodOpeningBalancePaise: Long,
+  val totalDepositPaise: Long,
+  val totalWithdrawalPaise: Long,
+  val closingBalancePaise: Long,
+  val accountSummaries: List<BankAccountSummary>,
+  val rowsDescending: List<BankBookEntry>,
+  val rowsChronological: List<BankBookEntry>,
 )
 
 data class LedgerSummary(

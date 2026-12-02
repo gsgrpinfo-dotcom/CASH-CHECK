@@ -5,9 +5,13 @@ import com.example.export.TabularExportColumn
 import com.example.export.TabularReportSpec
 import com.example.export.TabularSummaryCard
 import com.example.model.AccountLedgerGroup
+import com.example.model.AccountLedgerSummaryRow
 import com.example.model.AccountingVoucher
+import com.example.model.BankAccount
 import com.example.model.Business
+import com.example.model.CashTransaction
 import com.example.model.DateFormatOption
+import com.example.model.Ledger
 import com.example.model.Party
 import com.example.model.PartySummary
 import com.example.model.PartyType
@@ -21,6 +25,11 @@ enum class ExportReportType(
   val fileSuffix: String,
   val description: String,
 ) {
+  BANK_BOOK(
+    "Bank Book Statement",
+    "Bank_Book",
+    "All Bank deposits, withdrawals & contra transfers with Opening & Closing Balance",
+  ),
   SUNDRY_DEBTORS(
     "Sundry Debtors Report",
     "Sundry_Debtors",
@@ -50,6 +59,21 @@ enum class ExportReportType(
     "Service-Wise Sales Report",
     "Service_Wise_Sales",
     "Sales totals, received & pending grouped by Service Ledger",
+  ),
+  PURCHASE_LEDGER_WISE(
+    "Purchase Ledger-Wise Summary",
+    "Purchase_Ledger_Summary",
+    "Purchases grouped by Purchase Ledger with Paid & Pending Due",
+  ),
+  EXPENSE_LEDGER_WISE(
+    "Expense Ledger-Wise Summary",
+    "Expense_Ledger_Summary",
+    "Expenses grouped by Expense Ledger with Paid & Pending Due",
+  ),
+  ALL_LEDGER_STATEMENTS(
+    "All Ledger Accounts Summary",
+    "All_Ledger_Summary",
+    "All Cash Book Ledgers with Opening, Debit, Credit & Closing Balances",
   ),
   CUSTOMER_WISE_LEDGER(
     "Customer-Wise Ledger",
@@ -94,6 +118,10 @@ object ReportSpecBuilder {
     dateBounds: DateRangeBounds,
     dateFormat: DateFormatOption,
     selectedPartyId: String? = null,
+    bankAccounts: List<BankAccount> = emptyList(),
+    transactions: List<CashTransaction> = emptyList(),
+    ledgers: List<Ledger> = emptyList(),
+    selectedBankAccountId: String? = null,
     todayIso: String = AccountingFormatters.todayIso(),
   ): TabularReportSpec {
     val todayDisplay = AccountingFormatters.formatIsoDate(todayIso, dateFormat)
@@ -101,6 +129,65 @@ object ReportSpecBuilder {
     val voucherRows = AccountingCalculator.buildVoucherStatusRows(vouchers, settlements, todayIso)
 
     return when (type) {
+      ExportReportType.BANK_BOOK -> {
+        val bankReport =
+          AccountingCalculator.buildBankBookReport(
+            business = business,
+            bankAccounts = bankAccounts,
+            allTransactions = transactions,
+            dateBounds = dateBounds,
+            selectedBankAccountId = selectedBankAccountId,
+          )
+        val acctSuffix = bankReport.selectedAccount?.let { " — ${it.accountName}" } ?: " (Consolidated)"
+        TabularReportSpec(
+          businessName = business.name,
+          reportTitle = "${type.title}$acctSuffix",
+          periodLabel = period,
+          reportDateLabel = todayDisplay,
+          summaryCards = listOf(
+            TabularSummaryCard("Opening Balance", bankReport.periodOpeningBalancePaise, 0),
+            TabularSummaryCard("Total Deposits", bankReport.totalDepositPaise, 1),
+            TabularSummaryCard("Total Withdrawals", bankReport.totalWithdrawalPaise, 2),
+            TabularSummaryCard("Closing Balance", bankReport.closingBalancePaise, 0),
+          ),
+          columns = listOf(
+            TabularExportColumn("Date", 12),
+            TabularExportColumn("Account / Route", 22),
+            TabularExportColumn("Type", 18),
+            TabularExportColumn("Ledger / Narration", 24),
+            TabularExportColumn("Deposit (Dr)", 15, rightAligned = true),
+            TabularExportColumn("Withdrawal (Cr)", 15, rightAligned = true),
+            TabularExportColumn("Balance", 16, rightAligned = true),
+          ),
+          rows = bankReport.rowsChronological.map { r ->
+            val t = r.transaction
+            val desc = buildString {
+              append(t.ledgerName)
+              t.referenceNumber?.takeIf { it.isNotBlank() }?.let { append(" [Ref: $it]") }
+              t.narration?.takeIf { it.isNotBlank() }?.let { append(" • $it") }
+            }
+            listOf(
+              TabularExportCell.Text(AccountingFormatters.formatIsoDate(t.dateIso, dateFormat)),
+              TabularExportCell.Text(r.accountLabel, bold = true),
+              TabularExportCell.Text(r.directionLabel),
+              TabularExportCell.Text(desc),
+              if (r.depositPaise > 0L) TabularExportCell.Money(r.depositPaise, tone = 1) else TabularExportCell.Text("—"),
+              if (r.withdrawalPaise > 0L) TabularExportCell.Money(r.withdrawalPaise, tone = 2) else TabularExportCell.Text("—"),
+              TabularExportCell.Money(r.runningBalancePaise, bold = true),
+            )
+          },
+          totalsRow = listOf(
+            TabularExportCell.Text("TOTAL", bold = true),
+            TabularExportCell.Text("${bankReport.rowsChronological.size} entries", bold = true),
+            TabularExportCell.Text("Opening: ${AccountingFormatters.paiseToDouble(bankReport.periodOpeningBalancePaise)}"),
+            TabularExportCell.Text(""),
+            TabularExportCell.Money(bankReport.totalDepositPaise, tone = 1, bold = true),
+            TabularExportCell.Money(bankReport.totalWithdrawalPaise, tone = 2, bold = true),
+            TabularExportCell.Money(bankReport.closingBalancePaise, bold = true),
+          ),
+        )
+      }
+
       ExportReportType.SUNDRY_DEBTORS -> {
         val summaries = AccountingCalculator.buildPartySummaries(PartyType.DEBTOR, parties, vouchers, settlements, todayIso)
         buildPartyRegisterSpec(
@@ -186,43 +273,93 @@ object ReportSpecBuilder {
         )
       }
 
-      ExportReportType.SERVICE_WISE_SALES -> {
-        val ledgerRows = AccountingCalculator.buildAccountLedgerSummary(AccountLedgerGroup.SALES, vouchers, settlements, dateBounds, todayIso)
-        val total = ledgerRows.sumOf { it.totalAmountPaise }
-        val received = ledgerRows.sumOf { it.paidOrReceivedPaise }
-        val due = ledgerRows.sumOf { it.dueAmountPaise }
+      ExportReportType.SERVICE_WISE_SALES ->
+        buildGroupedAccountSummarySpec(
+          businessName = business.name,
+          title = type.title,
+          period = period,
+          reportDate = todayDisplay,
+          ledgerHeader = "Sales / Service Ledger",
+          totalHeader = "Total Sales",
+          settledHeader = "Received",
+          ledgerRows = AccountingCalculator.buildAccountLedgerSummary(AccountLedgerGroup.SALES, vouchers, settlements, dateBounds, todayIso),
+          positiveTotal = true,
+        )
+
+      ExportReportType.PURCHASE_LEDGER_WISE ->
+        buildGroupedAccountSummarySpec(
+          businessName = business.name,
+          title = type.title,
+          period = period,
+          reportDate = todayDisplay,
+          ledgerHeader = "Purchase Ledger",
+          totalHeader = "Total Purchases",
+          settledHeader = "Paid",
+          ledgerRows = AccountingCalculator.buildAccountLedgerSummary(AccountLedgerGroup.PURCHASE, vouchers, settlements, dateBounds, todayIso),
+          positiveTotal = false,
+        )
+
+      ExportReportType.EXPENSE_LEDGER_WISE ->
+        buildGroupedAccountSummarySpec(
+          businessName = business.name,
+          title = type.title,
+          period = period,
+          reportDate = todayDisplay,
+          ledgerHeader = "Expense Ledger",
+          totalHeader = "Total Expenses",
+          settledHeader = "Paid",
+          ledgerRows = AccountingCalculator.buildAccountLedgerSummary(AccountLedgerGroup.EXPENSE, vouchers, settlements, dateBounds, todayIso),
+          positiveTotal = false,
+        )
+
+      ExportReportType.ALL_LEDGER_STATEMENTS -> {
+        val summaries =
+          ledgers.map { l ->
+            AccountingCalculator.buildLedgerSummary(business.name, l, transactions, dateBounds)
+          }
+        val totOpen = summaries.sumOf { it.periodOpeningBalancePaise }
+        val totIn = summaries.sumOf { it.totalCashInPaise }
+        val totOut = summaries.sumOf { it.totalCashOutPaise }
+        val totClose = summaries.sumOf { it.closingBalancePaise }
         TabularReportSpec(
           businessName = business.name,
           reportTitle = type.title,
           periodLabel = period,
           reportDateLabel = todayDisplay,
           summaryCards = listOf(
-            TabularSummaryCard("Total Sales", total, 1),
-            TabularSummaryCard("Received", received, 1),
-            TabularSummaryCard("Pending Due", due, if (due > 0L) 2 else 0),
+            TabularSummaryCard("Opening Total", totOpen, 0),
+            TabularSummaryCard("Total Cash In (Cr)", totIn, 1),
+            TabularSummaryCard("Total Cash Out (Dr)", totOut, 2),
+            TabularSummaryCard("Closing Total", totClose, 0),
           ),
           columns = listOf(
-            TabularExportColumn("Sales / Service Ledger", 32),
-            TabularExportColumn("Entries", 10, rightAligned = true),
-            TabularExportColumn("Total Sales", 16, rightAligned = true),
-            TabularExportColumn("Received", 16, rightAligned = true),
-            TabularExportColumn("Balance Due", 16, rightAligned = true),
+            TabularExportColumn("Ledger Name", 24),
+            TabularExportColumn("Category", 16),
+            TabularExportColumn("Entries", 9, rightAligned = true),
+            TabularExportColumn("Opening", 15, rightAligned = true),
+            TabularExportColumn("Total Cash In", 15, rightAligned = true),
+            TabularExportColumn("Total Cash Out", 15, rightAligned = true),
+            TabularExportColumn("Closing", 16, rightAligned = true),
           ),
-          rows = ledgerRows.map { r ->
+          rows = summaries.map { s ->
             listOf(
-              TabularExportCell.Text(r.ledgerName, bold = true),
-              TabularExportCell.Text(r.entryCount.toString()),
-              TabularExportCell.Money(r.totalAmountPaise, tone = 0),
-              TabularExportCell.Money(r.paidOrReceivedPaise, tone = 1),
-              TabularExportCell.Money(r.dueAmountPaise, tone = if (r.dueAmountPaise > 0L) 2 else 0, bold = true),
+              TabularExportCell.Text(s.ledger.name, bold = true),
+              TabularExportCell.Text(s.ledger.resolvedCategory.label),
+              TabularExportCell.Text(s.transactionCount.toString()),
+              TabularExportCell.Money(s.periodOpeningBalancePaise),
+              TabularExportCell.Money(s.totalCashInPaise, tone = 1),
+              TabularExportCell.Money(s.totalCashOutPaise, tone = 2),
+              TabularExportCell.Money(s.closingBalancePaise, bold = true),
             )
           },
           totalsRow = listOf(
-            TabularExportCell.Text("TOTAL", bold = true),
-            TabularExportCell.Text(ledgerRows.sumOf { it.entryCount }.toString(), bold = true),
-            TabularExportCell.Money(total, bold = true),
-            TabularExportCell.Money(received, tone = 1, bold = true),
-            TabularExportCell.Money(due, tone = if (due > 0L) 2 else 0, bold = true),
+            TabularExportCell.Text("TOTAL (${summaries.size})", bold = true),
+            TabularExportCell.Text(""),
+            TabularExportCell.Text(summaries.sumOf { it.transactionCount }.toString(), bold = true),
+            TabularExportCell.Money(totOpen, bold = true),
+            TabularExportCell.Money(totIn, tone = 1, bold = true),
+            TabularExportCell.Money(totOut, tone = 2, bold = true),
+            TabularExportCell.Money(totClose, bold = true),
           ),
         )
       }
@@ -325,6 +462,56 @@ object ReportSpecBuilder {
         )
       }
     }
+  }
+
+  private fun buildGroupedAccountSummarySpec(
+    businessName: String,
+    title: String,
+    period: String,
+    reportDate: String,
+    ledgerHeader: String,
+    totalHeader: String,
+    settledHeader: String,
+    ledgerRows: List<AccountLedgerSummaryRow>,
+    positiveTotal: Boolean,
+  ): TabularReportSpec {
+    val total = ledgerRows.sumOf { it.totalAmountPaise }
+    val settled = ledgerRows.sumOf { it.paidOrReceivedPaise }
+    val due = ledgerRows.sumOf { it.dueAmountPaise }
+    return TabularReportSpec(
+      businessName = businessName,
+      reportTitle = title,
+      periodLabel = period,
+      reportDateLabel = reportDate,
+      summaryCards = listOf(
+        TabularSummaryCard(totalHeader, total, if (positiveTotal) 1 else 2),
+        TabularSummaryCard(settledHeader, settled, 1),
+        TabularSummaryCard("Pending Due", due, if (due > 0L) 2 else 0),
+      ),
+      columns = listOf(
+        TabularExportColumn(ledgerHeader, 32),
+        TabularExportColumn("Entries", 10, rightAligned = true),
+        TabularExportColumn(totalHeader, 16, rightAligned = true),
+        TabularExportColumn(settledHeader, 16, rightAligned = true),
+        TabularExportColumn("Balance Due", 16, rightAligned = true),
+      ),
+      rows = ledgerRows.map { r ->
+        listOf(
+          TabularExportCell.Text(r.ledgerName, bold = true),
+          TabularExportCell.Text(r.entryCount.toString()),
+          TabularExportCell.Money(r.totalAmountPaise, tone = 0),
+          TabularExportCell.Money(r.paidOrReceivedPaise, tone = 1),
+          TabularExportCell.Money(r.dueAmountPaise, tone = if (r.dueAmountPaise > 0L) 2 else 0, bold = true),
+        )
+      },
+      totalsRow = listOf(
+        TabularExportCell.Text("TOTAL", bold = true),
+        TabularExportCell.Text(ledgerRows.sumOf { it.entryCount }.toString(), bold = true),
+        TabularExportCell.Money(total, bold = true),
+        TabularExportCell.Money(settled, tone = 1, bold = true),
+        TabularExportCell.Money(due, tone = if (due > 0L) 2 else 0, bold = true),
+      ),
+    )
   }
 
   private fun buildPartyRegisterSpec(
@@ -468,9 +655,10 @@ object ReportSpecBuilder {
       periodLabel = period,
       reportDateLabel = reportDate,
       summaryCards = listOf(
-        TabularSummaryCard("Total Volume", summary?.totalVolumePaise ?: 0L, 0),
-        TabularSummaryCard(if (isDebtor) "Received" else "Paid", summary?.totalSettledPaise ?: 0L, 1),
-        TabularSummaryCard("Balance", bal, if (bal > 0L) 2 else 0),
+        TabularSummaryCard("Opening Bal", summary?.party?.openingBalancePaise ?: 0L, 0),
+        TabularSummaryCard("Total Debit", totalDebit, 0),
+        TabularSummaryCard("Total Credit", totalCredit, 1),
+        TabularSummaryCard("Closing Bal", bal, if (bal > 0L) 2 else 0),
       ),
       columns = listOf(
         TabularExportColumn("Date", 13),

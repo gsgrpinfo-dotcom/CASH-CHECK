@@ -61,15 +61,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.AccountingFormatters
+import com.example.domain.DateRangeBounds
 import com.example.model.Business
 import com.example.model.CashTransaction
 import com.example.model.CurrencyOption
 import com.example.model.DashboardSummary
+import com.example.model.DateFilterPreset
 import com.example.model.DateFormatOption
 import com.example.model.SettlementType
 import com.example.model.TransactionType
 import com.example.model.VoucherType
 import com.example.ui.UiState
+import com.example.ui.components.DateFilterBar
 import com.example.ui.components.EmptyBusinessOnboardingCard
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.theme.LocalCashBookColors
@@ -82,14 +85,19 @@ fun DashboardScreen(
   summary: DashboardSummary?,
   transactionsState: UiState<List<CashTransaction>>,
   urgentReminderCount: Int,
+  datePreset: DateFilterPreset = DateFilterPreset.ALL_TIME,
+  dateBounds: DateRangeBounds = DateRangeBounds(null, null, "All Time"),
   dateFormat: DateFormatOption,
   currency: CurrencyOption,
+  onSelectDatePreset: (DateFilterPreset) -> Unit = {},
+  onCustomDateRange: (String?, String?) -> Unit = { _, _ -> },
   onCreateBusinessClick: () -> Unit,
   onEditOpeningBalanceClick: (Business) -> Unit,
   onQuickCashInClick: () -> Unit,
   onQuickCashOutClick: () -> Unit,
   onQuickVoucherClick: (VoucherType) -> Unit,
   onQuickSettlementClick: (SettlementType) -> Unit,
+  onOpenBankBookClick: () -> Unit = {},
   onOpenDebtorsClick: () -> Unit,
   onOpenCreditorsClick: () -> Unit,
   onOpenTradingTabClick: () -> Unit,
@@ -261,12 +269,28 @@ fun DashboardScreen(
             modifier = Modifier.testTag("quick_payment_chip"),
           )
           AssistChip(
+            onClick = onOpenBankBookClick,
+            leadingIcon = { Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            label = { Text("+ Bank") },
+            modifier = Modifier.testTag("quick_bank_chip"),
+          )
+          AssistChip(
             onClick = onOpenRemindersClick,
             leadingIcon = { Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(16.dp)) },
             label = { Text("Reminders") },
           )
         }
       }
+    }
+
+    // Dashboard Period Date Filter
+    item {
+      DateFilterBar(
+        selectedPreset = datePreset,
+        periodLabel = dateBounds.displayLabel,
+        onSelectPreset = onSelectDatePreset,
+        onCustomRangeSelected = onCustomDateRange,
+      )
     }
 
     // 4 Core Cash Summary KPI Cards
@@ -400,12 +424,12 @@ fun DashboardScreen(
           KpiMetricCard(
             title = "Bank Balance",
             amountText = AccountingFormatters.formatCurrency(dash.bankBalancePaise, currency),
-            subtitle = "Open: ${AccountingFormatters.formatCurrency(dash.openingBankBalancePaise, currency)}",
+            subtitle = "Open: ${AccountingFormatters.formatCurrency(dash.openingBankBalancePaise, currency)} • Bank Book",
             icon = Icons.Filled.AccountBalance,
             accentColor = MaterialTheme.colorScheme.primary,
             containerTint = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.weight(1f).testTag("kpi_bank_balance"),
-            onClick = { onEditOpeningBalanceClick(activeBusiness) },
+            onClick = onOpenBankBookClick,
           )
         }
 

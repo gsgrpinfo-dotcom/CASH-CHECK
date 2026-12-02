@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.AccountingFormatters
 import com.example.domain.DateRangeBounds
 import com.example.domain.ExportReportType
+import com.example.model.BankAccount
 import com.example.model.Business
 import com.example.model.CashBookReport
 import com.example.model.CurrencyOption
@@ -69,6 +70,7 @@ fun ReportsExportScreen(
   activeBusiness: Business?,
   cashBookReport: CashBookReport?,
   ledgerSummaries: List<LedgerSummary>,
+  bankAccounts: List<BankAccount> = emptyList(),
   debtorSummaries: List<PartySummary>,
   creditorSummaries: List<PartySummary>,
   journalEntries: List<JournalEntry>,
@@ -86,10 +88,10 @@ fun ReportsExportScreen(
   onShareLedgerExcel: (String) -> Unit,
   onSaveLedgerPdf: (String) -> Unit,
   onShareLedgerPdf: (String) -> Unit,
-  onSaveModuleExcel: (ExportReportType, partyId: String?) -> Unit,
-  onShareModuleExcel: (ExportReportType, partyId: String?) -> Unit,
-  onSaveModulePdf: (ExportReportType, partyId: String?) -> Unit,
-  onShareModulePdf: (ExportReportType, partyId: String?) -> Unit,
+  onSaveModuleExcel: (ExportReportType, partyId: String?, bankAccountId: String?) -> Unit,
+  onShareModuleExcel: (ExportReportType, partyId: String?, bankAccountId: String?) -> Unit,
+  onSaveModulePdf: (ExportReportType, partyId: String?, bankAccountId: String?) -> Unit,
+  onShareModulePdf: (ExportReportType, partyId: String?, bankAccountId: String?) -> Unit,
   onCreateBusinessClick: () -> Unit,
 ) {
   val semantic = LocalCashBookColors.current
@@ -106,6 +108,9 @@ fun ReportsExportScreen(
   val selectedLedger = ledgerSummaries.firstOrNull { it.ledger.id == pickedLedgerId } ?: ledgerSummaries.firstOrNull()
   var ledgerDropdownExpanded by remember { mutableStateOf(false) }
 
+  var pickedBankAccountId by remember(activeBusiness.id, bankAccounts) {
+    mutableStateOf<String?>(null)
+  }
   var pickedDebtorId by remember(activeBusiness.id, debtorSummaries) {
     mutableStateOf(debtorSummaries.firstOrNull()?.party?.id)
   }
@@ -271,10 +276,10 @@ fun ReportsExportScreen(
       }
     }
 
-    // Section C: All 12 Extended Accounting Reports
+    // Section C: All 16 Accounting, Bank & Party Reports
     item {
       Text(
-        text = "C. Accounting & Party Reports (PDF & Excel)",
+        text = "C. 16 Accounting, Bank & Party Reports (PDF & Excel)",
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.primary,
       )
@@ -287,6 +292,8 @@ fun ReportsExportScreen(
           ExportReportType.SUPPLIER_WISE_LEDGER -> pickedCreditorId
           else -> null
         }
+      val pickedBankForReport =
+        if (reportType == ExportReportType.BANK_BOOK) pickedBankAccountId else null
 
       Card(
         modifier = Modifier.fillMaxWidth(),
@@ -296,7 +303,13 @@ fun ReportsExportScreen(
           Text(reportType.title, style = MaterialTheme.typography.titleSmall)
           Text(reportType.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-          if (reportType == ExportReportType.CUSTOMER_WISE_LEDGER && debtorSummaries.isNotEmpty()) {
+          if (reportType == ExportReportType.BANK_BOOK && bankAccounts.isNotEmpty()) {
+            BankExportPicker(
+              accounts = bankAccounts,
+              selectedId = pickedBankAccountId,
+              onSelect = { pickedBankAccountId = it },
+            )
+          } else if (reportType == ExportReportType.CUSTOMER_WISE_LEDGER && debtorSummaries.isNotEmpty()) {
             PartyExportPicker(
               label = "Customer",
               summaries = debtorSummaries,
@@ -316,25 +329,25 @@ fun ReportsExportScreen(
 
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-              onClick = { onSaveModuleExcel(reportType, pickedPartyId) },
+              onClick = { onSaveModuleExcel(reportType, pickedPartyId, pickedBankForReport) },
               modifier = Modifier.weight(1f).testTag("export_${reportType.name.lowercase()}_excel"),
             ) {
               Icon(Icons.Filled.TableChart, contentDescription = null, tint = semantic.cashIn, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
               Text("Save Excel")
             }
-            IconButton(onClick = { onShareModuleExcel(reportType, pickedPartyId) }) {
+            IconButton(onClick = { onShareModuleExcel(reportType, pickedPartyId, pickedBankForReport) }) {
               Icon(Icons.Filled.Share, contentDescription = "Share ${reportType.title} Excel", modifier = Modifier.size(18.dp))
             }
             Button(
-              onClick = { onSaveModulePdf(reportType, pickedPartyId) },
+              onClick = { onSaveModulePdf(reportType, pickedPartyId, pickedBankForReport) },
               modifier = Modifier.weight(1f).testTag("export_${reportType.name.lowercase()}_pdf"),
             ) {
               Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
               Text("Save PDF")
             }
-            IconButton(onClick = { onShareModulePdf(reportType, pickedPartyId) }) {
+            IconButton(onClick = { onShareModulePdf(reportType, pickedPartyId, pickedBankForReport) }) {
               Icon(Icons.Filled.Share, contentDescription = "Share ${reportType.title} PDF", modifier = Modifier.size(18.dp))
             }
           }
@@ -373,6 +386,46 @@ fun ReportsExportScreen(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun BankExportPicker(
+  accounts: List<BankAccount>,
+  selectedId: String?,
+  onSelect: (String?) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val picked = selectedId?.let { id -> accounts.firstOrNull { it.id == id } }
+  Box(modifier = Modifier.fillMaxWidth()) {
+    OutlinedTextField(
+      value = picked?.let { "${it.accountName} (${it.bankName})" } ?: "All Bank Accounts (Consolidated)",
+      onValueChange = {},
+      readOnly = true,
+      enabled = false,
+      label = { Text("Select Bank Account") },
+      trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = null) },
+      modifier = Modifier.fillMaxWidth(),
+    )
+    Box(modifier = Modifier.matchParentSize().clickable { expanded = true })
+    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+      DropdownMenuItem(
+        text = { Text("All Bank Accounts (Consolidated)") },
+        onClick = {
+          onSelect(null)
+          expanded = false
+        },
+      )
+      accounts.forEach { acct ->
+        DropdownMenuItem(
+          text = { Text("${acct.accountName} (${acct.bankName})") },
+          onClick = {
+            onSelect(acct.id)
+            expanded = false
+          },
+        )
       }
     }
   }

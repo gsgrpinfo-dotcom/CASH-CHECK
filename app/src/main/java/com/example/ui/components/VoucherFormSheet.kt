@@ -59,6 +59,7 @@ import com.example.domain.AccountingFormatters
 import com.example.model.AccountLedger
 import com.example.model.AccountLedgerGroup
 import com.example.model.AccountingVoucher
+import com.example.model.BankAccount
 import com.example.model.CurrencyOption
 import com.example.model.DateFormatOption
 import com.example.model.Party
@@ -76,6 +77,7 @@ fun VoucherFormSheet(
   editingVoucher: AccountingVoucher?,
   parties: List<Party>,
   accountLedgers: List<AccountLedger>,
+  bankAccounts: List<BankAccount> = emptyList(),
   dateFormat: DateFormatOption,
   currency: CurrencyOption,
   isSaving: Boolean,
@@ -91,7 +93,10 @@ fun VoucherFormSheet(
     totalAmountPaise: Long,
     initialPaidPaise: Long,
     paymentMode: PaymentMode,
+    bankAccountId: String?,
+    bankAccountName: String?,
     dueDateIso: String?,
+    reminderDateIso: String?,
     reminderEnabled: Boolean,
     narration: String?,
   ) -> Unit,
@@ -142,8 +147,22 @@ fun VoucherFormSheet(
   var paymentMode by remember(editingVoucher) {
     mutableStateOf(editingVoucher?.resolvedPaymentMode ?: PaymentMode.CASH)
   }
+  var selectedBankAccount by remember(editingVoucher, bankAccounts) {
+    mutableStateOf(
+      editingVoucher?.bankAccountId?.let { id -> bankAccounts.firstOrNull { it.id == id } }
+        ?: bankAccounts.firstOrNull { it.isDefault }
+        ?: bankAccounts.firstOrNull()
+    )
+  }
   var dueDateIso by remember(editingVoucher) {
     mutableStateOf(editingVoucher?.dueDateIso?.takeIf { it.length == 10 } ?: AccountingFormatters.addDaysIso(AccountingFormatters.todayIso(), 7))
+  }
+  var reminderDateIso by remember(editingVoucher) {
+    mutableStateOf(
+      editingVoucher?.reminderDateIso?.takeIf { it.length == 10 }
+        ?: editingVoucher?.dueDateIso?.takeIf { it.length == 10 }
+        ?: AccountingFormatters.addDaysIso(AccountingFormatters.todayIso(), 7)
+    )
   }
   var reminderEnabled by remember(editingVoucher) { mutableStateOf(editingVoucher?.reminderEnabled ?: false) }
   var narrationText by remember(editingVoucher) { mutableStateOf(editingVoucher?.narration ?: "") }
@@ -151,6 +170,7 @@ fun VoucherFormSheet(
 
   var pickingMainDate by remember { mutableStateOf(false) }
   var pickingDueDate by remember { mutableStateOf(false) }
+  var pickingReminderDate by remember { mutableStateOf(false) }
 
   val totalPaise = AccountingFormatters.parseAmountToPaise(totalAmountText) ?: 0L
   val paidPaise = (AccountingFormatters.parseAmountToPaise(paidAmountText) ?: 0L).coerceAtLeast(0L)
@@ -421,18 +441,34 @@ fun VoucherFormSheet(
       }
 
       if (paidPaise > 0L) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("Settlement Mode:", style = MaterialTheme.typography.labelMedium)
-          PaymentMode.entries.forEach { mode ->
-            FilterChip(
-              selected = paymentMode == mode,
-              onClick = { paymentMode = mode },
-              label = { Text(mode.label) },
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text("Settlement Mode:", style = MaterialTheme.typography.labelMedium)
+            PaymentMode.entries.forEach { mode ->
+              FilterChip(
+                selected = paymentMode == mode,
+                onClick = { paymentMode = mode },
+                label = { Text(mode.label) },
+              )
+            }
+          }
+          if (paymentMode == PaymentMode.BANK && bankAccounts.isNotEmpty()) {
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              bankAccounts.forEach { acct ->
+                FilterChip(
+                  selected = selectedBankAccount?.id == acct.id,
+                  onClick = { selectedBankAccount = acct },
+                  label = { Text(acct.accountName) },
+                )
+              }
+            }
           }
         }
       }
@@ -463,6 +499,20 @@ fun VoucherFormSheet(
             Text("Reminder", style = MaterialTheme.typography.labelMedium)
             Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
           }
+        }
+        if (reminderEnabled) {
+          OutlinedTextField(
+            value = AccountingFormatters.formatIsoDate(reminderDateIso, dateFormat),
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("Reminder Alert Date") },
+            trailingIcon = {
+              IconButton(onClick = { pickingReminderDate = true }) {
+                Icon(Icons.Filled.CalendarToday, contentDescription = "Pick reminder date")
+              }
+            },
+            modifier = Modifier.fillMaxWidth(),
+          )
         }
       }
 
@@ -523,7 +573,10 @@ fun VoucherFormSheet(
             tot,
             paid,
             paymentMode,
+            if (paid > 0L && paymentMode == PaymentMode.BANK) selectedBankAccount?.id else null,
+            if (paid > 0L && paymentMode == PaymentMode.BANK) selectedBankAccount?.accountName else null,
             if (due > 0L) dueDateIso else null,
+            if (due > 0L && reminderEnabled) reminderDateIso else null,
             reminderEnabled && due > 0L,
             narrationText.trim().takeIf { it.isNotEmpty() },
           )
@@ -563,11 +616,29 @@ fun VoucherFormSheet(
       onDismissRequest = { pickingDueDate = false },
       confirmButton = {
         TextButton(onClick = {
-          st.selectedDateMillis?.let { dueDateIso = AccountingFormatters.utcMillisToIso(it) }
+          st.selectedDateMillis?.let {
+            val iso = AccountingFormatters.utcMillisToIso(it)
+            dueDateIso = iso
+            if (!reminderEnabled) reminderDateIso = iso
+          }
           pickingDueDate = false
         }) { Text("OK") }
       },
       dismissButton = { TextButton(onClick = { pickingDueDate = false }) { Text("Cancel") } },
+    ) { DatePicker(state = st) }
+  }
+
+  if (pickingReminderDate) {
+    val st = rememberDatePickerState(initialSelectedDateMillis = AccountingFormatters.isoToUtcMillis(reminderDateIso))
+    DatePickerDialog(
+      onDismissRequest = { pickingReminderDate = false },
+      confirmButton = {
+        TextButton(onClick = {
+          st.selectedDateMillis?.let { reminderDateIso = AccountingFormatters.utcMillisToIso(it) }
+          pickingReminderDate = false
+        }) { Text("OK") }
+      },
+      dismissButton = { TextButton(onClick = { pickingReminderDate = false }) { Text("Cancel") } },
     ) { DatePicker(state = st) }
   }
 }

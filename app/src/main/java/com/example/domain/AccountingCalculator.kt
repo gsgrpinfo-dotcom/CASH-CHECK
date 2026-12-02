@@ -6,6 +6,11 @@ import com.example.model.AccountingVoucher
 import com.example.model.AgeingBucket
 import com.example.model.AgeingRow
 import com.example.model.AgeingSummary
+import com.example.model.BankAccount
+import com.example.model.BankAccountSummary
+import com.example.model.BankBookEntry
+import com.example.model.BankBookReport
+import com.example.model.BankTransferType
 import com.example.model.Business
 import com.example.model.CashBookReport
 import com.example.model.CashTransaction
@@ -141,92 +146,178 @@ object AccountingCalculator {
     }
   }
 
+  /**
+   * Physical cash-in-hand signed delta for a transaction.
+   */
+  fun cashHandDelta(txn: CashTransaction): Long =
+    when (txn.resolvedTransferType) {
+      BankTransferType.CASH_TO_BANK -> -txn.amountPaise
+      BankTransferType.BANK_TO_CASH -> +txn.amountPaise
+      BankTransferType.BANK_TO_BANK,
+      BankTransferType.BANK_DEPOSIT,
+      BankTransferType.BANK_WITHDRAWAL -> 0L
+      BankTransferType.NONE -> {
+        if (txn.resolvedPaymentMode == PaymentMode.CASH) {
+          if (txn.transactionType == TransactionType.CASH_IN) txn.amountPaise else -txn.amountPaise
+        } else {
+          0L
+        }
+      }
+    }
+
+  /**
+   * Consolidated (all bank accounts) or single-account signed delta for a transaction.
+   */
+  fun bankDelta(txn: CashTransaction, bankAccountIdFilter: String? = null): Long {
+    val amt = txn.amountPaise
+    return when (txn.resolvedTransferType) {
+      BankTransferType.NONE -> {
+        if (txn.resolvedPaymentMode != PaymentMode.BANK) 0L
+        else if (bankAccountIdFilter == null || txn.bankAccountId == bankAccountIdFilter) {
+          if (txn.transactionType == TransactionType.CASH_IN) amt else -amt
+        } else {
+          0L
+        }
+      }
+      BankTransferType.BANK_DEPOSIT -> {
+        val targetId = txn.toBankAccountId ?: txn.bankAccountId
+        if (bankAccountIdFilter == null || targetId == bankAccountIdFilter) amt else 0L
+      }
+      BankTransferType.BANK_WITHDRAWAL -> {
+        val srcId = txn.bankAccountId
+        if (bankAccountIdFilter == null || srcId == bankAccountIdFilter) -amt else 0L
+      }
+      BankTransferType.CASH_TO_BANK -> {
+        val targetId = txn.toBankAccountId ?: txn.bankAccountId
+        if (bankAccountIdFilter == null || targetId == bankAccountIdFilter) amt else 0L
+      }
+      BankTransferType.BANK_TO_CASH -> {
+        val srcId = txn.bankAccountId
+        if (bankAccountIdFilter == null || srcId == bankAccountIdFilter) -amt else 0L
+      }
+      BankTransferType.BANK_TO_BANK -> {
+        if (bankAccountIdFilter == null) {
+          0L // internal swap leaves consolidated bank total unchanged
+        } else {
+          var d = 0L
+          if (txn.bankAccountId == bankAccountIdFilter) d -= amt
+          if (txn.toBankAccountId == bankAccountIdFilter) d += amt
+          d
+        }
+      }
+    }
+  }
+
+  /**
+   * Cash Book report inclusion & signed cash-book impact:
+   * - Includes all regular (`NONE`) Cash Book / Sales / Purchase / Expense / Receipt / Payment entries
+   * - Includes Cash <-> Bank contra transfers (`CASH_TO_BANK` as Cash Out, `BANK_TO_CASH` as Cash In)
+   * - Excludes pure bank-only operations (`BANK_DEPOSIT`, `BANK_WITHDRAWAL`, `BANK_TO_BANK`), which belong in Bank Book
+   */
+  private fun cashBookFlowDelta(txn: CashTransaction): Long? =
+    when (txn.resolvedTransferType) {
+      BankTransferType.BANK_DEPOSIT,
+      BankTransferType.BANK_WITHDRAWAL,
+      BankTransferType.BANK_TO_BANK -> null
+      BankTransferType.CASH_TO_BANK -> -txn.amountPaise
+      BankTransferType.BANK_TO_CASH -> +txn.amountPaise
+      BankTransferType.NONE ->
+        if (txn.transactionType == TransactionType.CASH_IN) +txn.amountPaise else -txn.amountPaise
+    }
+
+  private fun consolidatedBankOpening(business: Business, bankAccounts: List<BankAccount>): Long =
+    business.openingBankBalancePaise + bankAccounts.sumOf { it.openingBalancePaise }
+
   fun computeDashboardSummary(
     business: Business,
     transactions: List<CashTransaction>,
     parties: List<Party> = emptyList(),
     vouchers: List<AccountingVoucher> = emptyList(),
     settlements: List<Settlement> = emptyList(),
+    bankAccounts: List<BankAccount> = emptyList(),
+    dateBounds: DateRangeBounds = DateRangeBounds(null, null, "All Time"),
     todayIso: String = AccountingFormatters.todayIso(),
   ): DashboardSummary {
-    var totalIn = 0L
-    var totalOut = 0L
+    val sorted = transactions.sortedWith(chronologicalComparator)
+    val startIso = dateBounds.startIso
+    val endIso = dateBounds.endIso
+
+    var periodOpening = business.openingBalancePaise
+    var periodCashIn = 0L
+    var periodCashOut = 0L
     var todayIn = 0L
     var todayOut = 0L
     var beforeTodayNet = 0L
-    var cashNet = business.openingBalancePaise
-    var bankNet = business.openingBankBalancePaise
+    var cashHand = business.openingBalancePaise
+    val bankOpening = consolidatedBankOpening(business, bankAccounts)
+    var bankBal = bankOpening
+    var periodTxnCount = 0
 
-    for (txn in transactions) {
+    for (txn in sorted) {
       val amount = txn.amountPaise
-      val isBank = txn.resolvedPaymentMode == PaymentMode.BANK
-      when (txn.transactionType) {
-        TransactionType.CASH_IN -> {
-          totalIn += amount
-          if (isBank) bankNet += amount else cashNet += amount
-          if (txn.dateIso == todayIso) {
-            todayIn += amount
-          } else if (txn.dateIso < todayIso) {
-            beforeTodayNet += amount
-          }
+      val cashDelta = cashHandDelta(txn)
+      val bDelta = bankDelta(txn, null)
+
+      if (endIso == null || txn.dateIso <= endIso) {
+        cashHand += cashDelta
+        bankBal += bDelta
+      }
+
+      val cbDelta = cashBookFlowDelta(txn)
+      if (cbDelta != null) {
+        if (txn.dateIso == todayIso) {
+          if (cbDelta >= 0L) todayIn += cbDelta else todayOut += -cbDelta
+        } else if (txn.dateIso < todayIso) {
+          beforeTodayNet += cbDelta
         }
-        TransactionType.CASH_OUT -> {
-          totalOut += amount
-          if (isBank) bankNet -= amount else cashNet -= amount
-          if (txn.dateIso == todayIso) {
-            todayOut += amount
-          } else if (txn.dateIso < todayIso) {
-            beforeTodayNet -= amount
-          }
+
+        if (startIso != null && txn.dateIso < startIso) {
+          periodOpening += cbDelta
+        } else if (endIso == null || txn.dateIso <= endIso) {
+          periodTxnCount++
+          if (cbDelta >= 0L) periodCashIn += cbDelta else periodCashOut += -cbDelta
         }
       }
     }
 
-    val closing = business.openingBalancePaise + totalIn - totalOut
+    val closing = periodOpening + periodCashIn - periodCashOut
     val todayOpening = business.openingBalancePaise + beforeTodayNet
     val todayClosing = todayOpening + todayIn - todayOut
 
-    val voucherRows = buildVoucherStatusRows(vouchers, settlements, todayIso)
+    val allVoucherRows = buildVoucherStatusRows(vouchers, settlements, todayIso)
+    val rangedVouchers =
+      allVoucherRows.filter { row ->
+        (startIso == null || row.voucher.dateIso >= startIso) &&
+          (endIso == null || row.voucher.dateIso <= endIso)
+      }
 
     var totalSales = 0L
     var totalPurchases = 0L
     var totalExpenses = 0L
+    for (row in rangedVouchers) {
+      when (row.voucher.resolvedVoucherType) {
+        VoucherType.SALE -> totalSales += row.voucher.totalAmountPaise
+        VoucherType.PURCHASE -> totalPurchases += row.voucher.totalAmountPaise
+        VoucherType.EXPENSE -> totalExpenses += row.voucher.totalAmountPaise
+      }
+    }
+
     var upcomingReceipts = 0L
     var upcomingPayments = 0L
     var overdueReceivables = 0L
     var overduePayables = 0L
 
-    for (row in voucherRows) {
+    for (row in allVoucherRows) {
+      if (row.dueAmountPaise <= 0L) continue
       when (row.voucher.resolvedVoucherType) {
         VoucherType.SALE -> {
-          totalSales += row.voucher.totalAmountPaise
-          if (row.dueAmountPaise > 0L) {
-            if (row.isOverdue) {
-              overdueReceivables += row.dueAmountPaise
-            } else {
-              upcomingReceipts += row.dueAmountPaise
-            }
-          }
+          if (row.isOverdue) overdueReceivables += row.dueAmountPaise
+          else upcomingReceipts += row.dueAmountPaise
         }
-        VoucherType.PURCHASE -> {
-          totalPurchases += row.voucher.totalAmountPaise
-          if (row.dueAmountPaise > 0L) {
-            if (row.isOverdue) {
-              overduePayables += row.dueAmountPaise
-            } else {
-              upcomingPayments += row.dueAmountPaise
-            }
-          }
-        }
+        VoucherType.PURCHASE,
         VoucherType.EXPENSE -> {
-          totalExpenses += row.voucher.totalAmountPaise
-          if (row.dueAmountPaise > 0L) {
-            if (row.isOverdue) {
-              overduePayables += row.dueAmountPaise
-            } else {
-              upcomingPayments += row.dueAmountPaise
-            }
-          }
+          if (row.isOverdue) overduePayables += row.dueAmountPaise
+          else upcomingPayments += row.dueAmountPaise
         }
       }
     }
@@ -236,24 +327,23 @@ object AccountingCalculator {
     val totalDebtors = debtorSummaries.sumOf { it.outstandingPaise.coerceAtLeast(0L) }
     val totalCreditors = creditorSummaries.sumOf { it.outstandingPaise.coerceAtLeast(0L) }
 
-    // Unlinked credit expenses payable (expenses recorded without a creditor party)
     val unlinkedExpenseDue =
-      voucherRows
+      allVoucherRows
         .filter { it.voucher.resolvedVoucherType == VoucherType.EXPENSE && it.voucher.partyId.isBlank() }
         .sumOf { it.dueAmountPaise }
 
     return DashboardSummary(
-      openingBalancePaise = business.openingBalancePaise,
-      openingBankBalancePaise = business.openingBankBalancePaise,
-      totalCashInPaise = totalIn,
-      totalCashOutPaise = totalOut,
+      openingBalancePaise = periodOpening,
+      openingBankBalancePaise = bankOpening,
+      totalCashInPaise = periodCashIn,
+      totalCashOutPaise = periodCashOut,
       closingBalancePaise = closing,
-      cashHandBalancePaise = cashNet,
-      bankBalancePaise = bankNet,
+      cashHandBalancePaise = cashHand,
+      bankBalancePaise = bankBal,
       todayCashInPaise = todayIn,
       todayCashOutPaise = todayOut,
       todayClosingBalancePaise = todayClosing,
-      totalTransactionCount = transactions.size,
+      totalTransactionCount = periodTxnCount,
       totalSundryDebtorsPaise = totalDebtors,
       totalSundryCreditorsPaise = totalCreditors,
       totalOutstandingReceivablesPaise = totalDebtors,
@@ -275,26 +365,34 @@ object AccountingCalculator {
     dateBounds: DateRangeBounds,
     typeFilter: TypeFilter = TypeFilter.ALL,
     searchQuery: String = "",
+    ledgerIdFilter: String? = null,
+    ledgers: List<Ledger> = emptyList(),
   ): CashBookReport {
     val sortedChronological = allTransactions.sortedWith(chronologicalComparator)
     val startIso = dateBounds.startIso
     val endIso = dateBounds.endIso
-
-    var runningBalance = business.openingBalancePaise
-    var periodOpening = business.openingBalancePaise
-    var periodIn = 0L
-    var periodOut = 0L
-
-    val periodRows = mutableListOf<TransactionWithBalance>()
     val trimmedQuery = searchQuery.trim().lowercase()
 
+    val baseOpening =
+      if (!ledgerIdFilter.isNullOrBlank()) {
+        ledgers.firstOrNull { it.id == ledgerIdFilter }?.openingBalancePaise ?: 0L
+      } else {
+        business.openingBalancePaise
+      }
+
+    var runningBalance = baseOpening
+    var periodOpening = baseOpening
+    var periodIn = 0L
+    var periodOut = 0L
+    val periodRows = mutableListOf<TransactionWithBalance>()
+
     for (txn in sortedChronological) {
-      val delta =
-        if (txn.transactionType == TransactionType.CASH_IN) txn.amountPaise else -txn.amountPaise
+      val cbDelta = cashBookFlowDelta(txn) ?: continue
+      if (!ledgerIdFilter.isNullOrBlank() && txn.ledgerId != ledgerIdFilter) continue
 
       if (startIso != null && txn.dateIso < startIso) {
-        runningBalance += delta
-        periodOpening += delta
+        runningBalance += cbDelta
+        periodOpening += cbDelta
         continue
       }
 
@@ -302,25 +400,30 @@ object AccountingCalculator {
         continue
       }
 
-      runningBalance += delta
+      runningBalance += cbDelta
+
+      val effectiveType =
+        if (cbDelta >= 0L) TransactionType.CASH_IN else TransactionType.CASH_OUT
 
       val matchesType =
         when (typeFilter) {
           TypeFilter.ALL -> true
-          TypeFilter.CASH_IN -> txn.transactionType == TransactionType.CASH_IN
-          TypeFilter.CASH_OUT -> txn.transactionType == TransactionType.CASH_OUT
+          TypeFilter.CASH_IN -> effectiveType == TransactionType.CASH_IN
+          TypeFilter.CASH_OUT -> effectiveType == TransactionType.CASH_OUT
         }
 
       val matchesSearch =
         trimmedQuery.isEmpty() ||
           txn.ledgerName.lowercase().contains(trimmedQuery) ||
-          (txn.narration?.lowercase()?.contains(trimmedQuery) == true)
+          (txn.narration?.lowercase()?.contains(trimmedQuery) == true) ||
+          (txn.referenceNumber?.lowercase()?.contains(trimmedQuery) == true) ||
+          (txn.bankAccountName?.lowercase()?.contains(trimmedQuery) == true)
 
       if (matchesType && matchesSearch) {
-        if (txn.transactionType == TransactionType.CASH_IN) {
-          periodIn += txn.amountPaise
+        if (cbDelta >= 0L) {
+          periodIn += cbDelta
         } else {
-          periodOut += txn.amountPaise
+          periodOut += -cbDelta
         }
         periodRows += TransactionWithBalance(txn, runningBalance)
       }
@@ -339,6 +442,158 @@ object AccountingCalculator {
       periodClosingBalancePaise = periodClosing,
       rowsDescending = periodRows.asReversed(),
       rowsChronological = periodRows,
+    )
+  }
+
+  fun buildBankBookReport(
+    business: Business,
+    bankAccounts: List<BankAccount>,
+    allTransactions: List<CashTransaction>,
+    dateBounds: DateRangeBounds = DateRangeBounds(null, null, "All Time"),
+    selectedBankAccountId: String? = null,
+    searchQuery: String = "",
+  ): BankBookReport {
+    val sorted = allTransactions.sortedWith(chronologicalComparator)
+    val startIso = dateBounds.startIso
+    val endIso = dateBounds.endIso
+    val trimmedQuery = searchQuery.trim().lowercase()
+
+    // Per-account closing summary (up to endIso if set)
+    val accountSummaries =
+      bankAccounts.map { acct ->
+        var dep = 0L
+        var wdr = 0L
+        var cnt = 0
+        for (txn in sorted) {
+          if (endIso != null && txn.dateIso > endIso) continue
+          val d = bankDelta(txn, acct.id)
+          if (d != 0L) {
+            cnt++
+            if (d > 0L) dep += d else wdr += -d
+          }
+        }
+        BankAccountSummary(
+          account = acct,
+          totalDepositPaise = dep,
+          totalWithdrawalPaise = wdr,
+          closingBalancePaise = acct.openingBalancePaise + dep - wdr,
+          transactionCount = cnt,
+        )
+      }
+
+    val selectedAccount =
+      selectedBankAccountId?.takeIf { it.isNotBlank() }?.let { id ->
+        bankAccounts.firstOrNull { it.id == id }
+      }
+
+    val baseOpening =
+      selectedAccount?.openingBalancePaise ?: consolidatedBankOpening(business, bankAccounts)
+
+    var runningBalance = baseOpening
+    var periodOpening = baseOpening
+    var totalDeposit = 0L
+    var totalWithdrawal = 0L
+    val rows = mutableListOf<BankBookEntry>()
+
+    for (txn in sorted) {
+      val bDelta =
+        if (selectedAccount != null) {
+          bankDelta(txn, selectedAccount.id)
+        } else {
+          // For consolidated ledger rows, still show BANK_TO_BANK transfers in listing (as Transfer / 0 consolidated net)
+          // or compute consolidated net directly for running balance
+          bankDelta(txn, null)
+        }
+
+      val isBankToBankConsolidated =
+        selectedAccount == null && txn.resolvedTransferType == BankTransferType.BANK_TO_BANK
+
+      if (bDelta == 0L && !isBankToBankConsolidated) continue
+
+      if (startIso != null && txn.dateIso < startIso) {
+        runningBalance += bDelta
+        periodOpening += bDelta
+        continue
+      }
+
+      if (endIso != null && txn.dateIso > endIso) continue
+
+      runningBalance += bDelta
+
+      val accountLabel =
+        when (txn.resolvedTransferType) {
+          BankTransferType.BANK_TO_BANK ->
+            "${txn.bankAccountName ?: "Bank A"} -> ${txn.toBankAccountName ?: "Bank B"}"
+          BankTransferType.CASH_TO_BANK ->
+            "Cash -> ${txn.toBankAccountName ?: txn.bankAccountName ?: "Bank"}"
+          BankTransferType.BANK_TO_CASH ->
+            "${txn.bankAccountName ?: "Bank"} -> Cash"
+          else -> txn.bankAccountName?.takeIf { it.isNotBlank() } ?: "Primary Bank"
+        }
+
+      val matchesSearch =
+        trimmedQuery.isEmpty() ||
+          txn.ledgerName.lowercase().contains(trimmedQuery) ||
+          accountLabel.lowercase().contains(trimmedQuery) ||
+          (txn.narration?.lowercase()?.contains(trimmedQuery) == true) ||
+          (txn.referenceNumber?.lowercase()?.contains(trimmedQuery) == true)
+
+      if (matchesSearch) {
+        val dep =
+          when {
+            bDelta > 0L -> bDelta
+            isBankToBankConsolidated -> 0L
+            else -> 0L
+          }
+        val wdr =
+          when {
+            bDelta < 0L -> -bDelta
+            else -> 0L
+          }
+        val directionLabel =
+          when (txn.resolvedTransferType) {
+            BankTransferType.BANK_DEPOSIT -> "Deposit"
+            BankTransferType.BANK_WITHDRAWAL -> "Withdrawal"
+            BankTransferType.BANK_TO_BANK ->
+              when {
+                selectedAccount == null -> "Internal Transfer"
+                bDelta > 0L -> "Transfer In"
+                else -> "Transfer Out"
+              }
+            BankTransferType.CASH_TO_BANK -> "Contra (Cash In Bank)"
+            BankTransferType.BANK_TO_CASH -> "Contra (Bank to Cash)"
+            BankTransferType.NONE ->
+              if (bDelta >= 0L) "Bank Receipt" else "Bank Payment"
+          }
+        totalDeposit += dep
+        totalWithdrawal += wdr
+        rows +=
+          BankBookEntry(
+            transaction = txn,
+            directionLabel = directionLabel,
+            accountLabel = accountLabel,
+            depositPaise = dep,
+            withdrawalPaise = wdr,
+            runningBalancePaise = runningBalance,
+          )
+      }
+    }
+
+    val closing = periodOpening + totalDeposit - totalWithdrawal
+
+    return BankBookReport(
+      business = business,
+      selectedAccount = selectedAccount,
+      periodLabel = dateBounds.displayLabel,
+      startDateIso = startIso,
+      endDateIso = endIso,
+      periodOpeningBalancePaise = periodOpening,
+      totalDepositPaise = totalDeposit,
+      totalWithdrawalPaise = totalWithdrawal,
+      closingBalancePaise = closing,
+      accountSummaries = accountSummaries,
+      rowsDescending = rows.asReversed(),
+      rowsChronological = rows,
     )
   }
 
@@ -382,6 +637,7 @@ object AccountingCalculator {
       val matchesSearch =
         trimmedQuery.isEmpty() ||
           (txn.narration?.lowercase()?.contains(trimmedQuery) == true) ||
+          (txn.referenceNumber?.lowercase()?.contains(trimmedQuery) == true) ||
           txn.dateIso.contains(trimmedQuery)
 
       if (matchesSearch) {
@@ -515,7 +771,6 @@ object AccountingCalculator {
       val nearestDue = openVouchers.mapNotNull { it.voucher.dueDateIso?.takeIf { d -> d.length == 10 } }.minOrNull()
       val overdueAmount = openVouchers.filter { it.isOverdue }.sumOf { it.dueAmountPaise }
 
-      // Chronological party statement
       data class RawEvent(val dateIso: String, val seq: Long, val particulars: String, val increase: Long, val decrease: Long, val due: String?)
       val events = mutableListOf<RawEvent>()
       if (party.openingBalancePaise > 0L) {
@@ -683,8 +938,14 @@ object DoubleEntryBuilder {
     ledgerName: String,
     amountPaise: Long,
     narration: String?,
+    bankAccountName: String? = null,
   ): DoubleEntryBuildResult {
-    val cashOrBank = if (paymentMode == PaymentMode.BANK) "Bank Account" else "Cash Account"
+    val cashOrBank =
+      if (paymentMode == PaymentMode.BANK) {
+        bankAccountName?.takeIf { it.isNotBlank() } ?: "Bank Account"
+      } else {
+        "Cash Account"
+      }
     val amt = AccountingFormatters.formatPlainDecimal(amountPaise)
     val lines =
       if (type == TransactionType.CASH_IN) {
@@ -696,6 +957,35 @@ object DoubleEntryBuilder {
     return DoubleEntryBuildResult(amountPaise, summary, lines.take(1200))
   }
 
+  fun forBankOperation(
+    transferType: BankTransferType,
+    sourceAccountName: String,
+    targetAccountName: String?,
+    ledgerOrCounterparty: String,
+    amountPaise: Long,
+    narration: String?,
+  ): DoubleEntryBuildResult {
+    val amt = AccountingFormatters.formatPlainDecimal(amountPaise)
+    val lines =
+      when (transferType) {
+        BankTransferType.BANK_DEPOSIT ->
+          "Dr ${targetAccountName ?: sourceAccountName} $amt | Cr $ledgerOrCounterparty $amt"
+        BankTransferType.BANK_WITHDRAWAL ->
+          "Dr $ledgerOrCounterparty $amt | Cr $sourceAccountName $amt"
+        BankTransferType.BANK_TO_BANK ->
+          "Dr ${targetAccountName ?: "Destination Bank"} $amt | Cr $sourceAccountName $amt"
+        BankTransferType.CASH_TO_BANK ->
+          "Dr ${targetAccountName ?: sourceAccountName} $amt | Cr Cash in Hand $amt"
+        BankTransferType.BANK_TO_CASH ->
+          "Dr Cash in Hand $amt | Cr $sourceAccountName $amt"
+        BankTransferType.NONE ->
+          "Dr $sourceAccountName $amt | Cr $ledgerOrCounterparty $amt"
+      }
+    val suffix = narration?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+    val summary = "${transferType.label}: $sourceAccountName${targetAccountName?.let { " -> $it" } ?: ""}$suffix".take(200)
+    return DoubleEntryBuildResult(amountPaise, summary, lines.take(1200))
+  }
+
   fun forVoucher(
     voucherType: VoucherType,
     partyName: String,
@@ -704,8 +994,14 @@ object DoubleEntryBuilder {
     initialPaidPaise: Long,
     paymentMode: PaymentMode,
     refNo: String?,
+    bankAccountName: String? = null,
   ): DoubleEntryBuildResult {
-    val cashOrBank = if (paymentMode == PaymentMode.BANK) "Bank Account" else "Cash Account"
+    val cashOrBank =
+      if (paymentMode == PaymentMode.BANK) {
+        bankAccountName?.takeIf { it.isNotBlank() } ?: "Bank Account"
+      } else {
+        "Cash Account"
+      }
     val duePaise = (totalAmountPaise - initialPaidPaise).coerceAtLeast(0L)
     val totalStr = AccountingFormatters.formatPlainDecimal(totalAmountPaise)
     val paidStr = AccountingFormatters.formatPlainDecimal(initialPaidPaise)
@@ -738,8 +1034,14 @@ object DoubleEntryBuilder {
     amountPaise: Long,
     paymentMode: PaymentMode,
     refNo: String?,
+    bankAccountName: String? = null,
   ): DoubleEntryBuildResult {
-    val cashOrBank = if (paymentMode == PaymentMode.BANK) "Bank Account" else "Cash Account"
+    val cashOrBank =
+      if (paymentMode == PaymentMode.BANK) {
+        bankAccountName?.takeIf { it.isNotBlank() } ?: "Bank Account"
+      } else {
+        "Cash Account"
+      }
     val amtStr = AccountingFormatters.formatPlainDecimal(amountPaise)
     val refSuffix = refNo?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
     val lines =
